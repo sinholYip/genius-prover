@@ -262,13 +262,13 @@ window.KlineChart = (function () {
     }
 
     zoomIn() {
-      this.visibleCount = Math.max(20, Math.round(this.visibleCount * 0.78));
+      this.visibleCount = Math.max(16, Math.round(this.visibleCount * 0.8));
       this.render();
       this._emitSelection();
     }
 
     zoomOut() {
-      this.visibleCount = Math.min(Math.max(240, this.bars.length), Math.round(this.visibleCount * 1.28));
+      this.visibleCount = Math.min(600, Math.round(this.visibleCount * 1.25));
       this.render();
       this._emitSelection();
     }
@@ -896,12 +896,20 @@ window.KlineChart = (function () {
       }
 
       const len = this.bars.length;
-      const vis = Math.min(len, Math.max(15, this.visibleCount));
-      const end = Math.max(vis, len - this.rightOffset);
-      const start = Math.max(0, end - vis);
+      const vis = Math.max(16, this.visibleCount);
+      let start, end;
+      if (len <= vis) {
+        start = 0;
+        end = len;
+      } else {
+        end = Math.max(vis, len - this.rightOffset);
+        start = Math.max(0, end - vis);
+      }
       const count = end - start;
-      const stepX = plotW / Math.max(count, 1);
-      const candleW = Math.max(1.5, Math.min(18, stepX * 0.68));
+      const stepX = plotW / vis;
+      // Proportional Tonghuashun candle width (~78% body, ~22% gap at every zoom level, no 18px cap!)
+      let candleW = stepX <= 2.2 ? 1 : Math.max(1, Math.min(Math.floor(stepX) - 2, Math.floor(stepX * 0.78)));
+      if (candleW > 2 && candleW % 2 === 0) candleW -= 1; // odd width so 1px wick sits dead-center!
 
       // Compute Y range across visible candles + active overlays
       let minP = Infinity;
@@ -1051,9 +1059,9 @@ window.KlineChart = (function () {
         ctx.lineTo(wx, yL);
         ctx.stroke();
 
-        // Solid filled body (exact Tonghuashun style)
-        const bx = Math.floor(x - candleW / 2);
-        const bw = Math.max(1, Math.floor(candleW));
+        // Solid filled body (exact Tonghuashun style, dead-center on wick wx)
+        const bw = Math.max(1, candleW);
+        const bx = Math.floor(x) - Math.floor(bw / 2);
         ctx.fillStyle = col;
         ctx.fillRect(bx, bodyTop, bw, bodyH);
       }
@@ -1504,7 +1512,8 @@ window.KlineChart = (function () {
       const padB = 6;
       const innerH = Math.max(18, slotH - padT - padB);
       const px = i => this._barIdxToX(i);
-      const barW = Math.max(1.5, Math.min(16, stepX * 0.65));
+      let barW = stepX <= 2.2 ? 1 : Math.max(1, Math.min(Math.floor(stepX) - 2, Math.floor(stepX * 0.78)));
+      if (barW > 2 && barW % 2 === 0) barW -= 1;
       const hoverIdx = this.mouse.inside && this.mouse.barIdx >= start && this.mouse.barIdx < end ? this.mouse.barIdx : end - 1;
 
       // Helper for Y mapping
@@ -1532,9 +1541,10 @@ window.KlineChart = (function () {
           const isUp = b.close >= b.open;
           const col = isUp ? C.up : C.down;
 
-          const bx = Math.floor(x - barW / 2);
+          const bw = Math.max(1, barW);
+          const bx = Math.floor(x) - Math.floor(bw / 2);
           ctx.fillStyle = col;
-          ctx.fillRect(bx, y, Math.max(1, Math.floor(barW)), h);
+          ctx.fillRect(bx, y, bw, h);
         }
 
         this._drawLine(ctx, this.ind.volMa5, start, end, px, v => mapY(v, 0, maxV), C.ma5, 1);
