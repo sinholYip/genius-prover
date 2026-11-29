@@ -57,9 +57,7 @@ window.KlineChart = (function () {
 
   function fmtPrice(v) {
     if (v === null || v === undefined || !Number.isFinite(v)) return '--';
-    if (v >= 100) return v.toFixed(2);
-    if (v >= 10) return v.toFixed(2);
-    return v.toFixed(3);
+    return Math.abs(v) >= 10 ? v.toFixed(2) : v.toFixed(3);
   }
 
   function fmtVol(v) {
@@ -1361,11 +1359,19 @@ window.KlineChart = (function () {
         }
       }
 
-      // Cost price badge
-      if (this.costPrice && this.costPrice > 0) {
-        const cy = py(this.costPrice);
-        if (cy >= MAIN_PAD_TOP && cy <= ch - MAIN_PAD_BOT) {
-          this._drawRightTag(ctx, plotW, cy, fmtPrice(this.costPrice), '#f0b90b', '#000000');
+      // Cost price badge (supports in-range, out-of-range clamped hint, and negative diluted cost!)
+      if (this.costPrice !== null && this.costPrice !== undefined && Number.isFinite(this.costPrice)) {
+        if (this.costPrice <= 0) {
+          this._drawRightTag(ctx, plotW, ch - MAIN_PAD_BOT - 9, `负${fmtPrice(Math.abs(this.costPrice))}`, '#1cc25d', '#000000');
+        } else {
+          const cy = py(this.costPrice);
+          if (cy < MAIN_PAD_TOP) {
+            this._drawRightTag(ctx, plotW, MAIN_PAD_TOP + 8, `↑${fmtPrice(this.costPrice)}`, '#f0b90b', '#000000');
+          } else if (cy > ch - MAIN_PAD_BOT) {
+            this._drawRightTag(ctx, plotW, ch - MAIN_PAD_BOT - 9, `↓${fmtPrice(this.costPrice)}`, '#f0b90b', '#000000');
+          } else {
+            this._drawRightTag(ctx, plotW, cy, fmtPrice(this.costPrice), '#f0b90b', '#000000');
+          }
         }
       }
 

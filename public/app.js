@@ -131,6 +131,7 @@
     shares: 0,
     lockedShares: 0, // A-share T+1 bought today
     lockedOnStep: -1,
+    positionCostBasis: 0, // 当前持仓周期净投入成本（买入累加、部分卖出扣减，实现同花顺摊薄成本）
     costPrice: 0,
     totalFee: 0,
     startRefPrice: 0,
@@ -168,6 +169,7 @@
         shares: state.shares,
         lockedShares: state.lockedShares,
         lockedOnStep: state.lockedOnStep,
+        positionCostBasis: state.positionCostBasis,
         costPrice: state.costPrice,
         totalFee: state.totalFee,
         startRefPrice: state.startRefPrice,
@@ -334,8 +336,11 @@
 
     if (state.shares > 0) {
       const sellable = getSellableShares();
+      const costStr = state.costPrice <= 0
+        ? `${window.KlineChart.fmtPrice(state.costPrice)}（已回本）`
+        : window.KlineChart.fmtPrice(state.costPrice);
       $('pos-info').textContent =
-        `持仓 ${state.shares} 股 · 可卖 ${sellable} 股 · 成本 ${window.KlineChart.fmtPrice(state.costPrice)} · 现价 ${window.KlineChart.fmtPrice(price)}`;
+        `持仓 ${state.shares} 股 · 可卖 ${sellable} 股 · 摊薄成本 ${costStr} · 现价 ${window.KlineChart.fmtPrice(price)}`;
     } else {
       $('pos-info').textContent = '未持仓';
     }
@@ -519,6 +524,7 @@
       state.shares = 0;
       state.lockedShares = 0;
       state.lockedOnStep = -1;
+      state.positionCostBasis = 0;
       state.costPrice = 0;
       state.totalFee = 0;
       state.trades = [];
@@ -552,6 +558,7 @@
           const fee = amt * feeRate;
           const totalCost = amt + fee;
           state.shares = lots;
+          state.positionCostBasis = totalCost;
           state.costPrice = totalCost / lots;
           if (totalCost <= state.cash) {
             state.cash -= totalCost;
@@ -710,6 +717,7 @@
             state.cash = Math.max(0, state.cash + proceeds);
             state.shares = 0;
             state.lockedShares = 0;
+            state.positionCostBasis = 0;
             state.costPrice = 0;
             state.totalFee += fee;
             state.trades.push({
@@ -823,8 +831,10 @@
       const amt = shares * execPrice;
       const fee = amt * feeRate;
       const totalCost = amt + fee;
+      const prevBasis = state.shares > 0 ? state.positionCostBasis : 0;
       const newTotalShares = state.shares + shares;
-      const newCost = (state.shares * state.costPrice + totalCost) / newTotalShares;
+      const newBasis = prevBasis + totalCost;
+      const newCost = newBasis / newTotalShares;
 
       let borrowed = 0;
       if (totalCost <= state.cash) {
@@ -835,6 +845,7 @@
         state.marginDebt += borrowed;
       }
       state.shares = newTotalShares;
+      state.positionCostBasis = newBasis;
       state.costPrice = newCost;
       state.totalFee += fee;
 
@@ -859,7 +870,7 @@
       });
 
       const borrowTip = borrowed > 0.01 ? `（含融资 ${fmtMoney(borrowed)}）` : '';
-      showToast(`买入成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${borrowTip}`, 'ok');
+      showToast(`买入成交：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${borrowTip} · 摊薄成本 ${window.KlineChart.fmtPrice(state.costPrice)}`, 'ok');
     } else {
       const sellable = getSellableShares();
       if (sellable <= 0) {
@@ -876,7 +887,8 @@
 
       const amt = shares * execPrice;
       const fee = amt * feeRate;
-      let proceeds = amt - fee;
+      const netProceeds = amt - fee;
+      let proceeds = netProceeds;
 
       // A-share 卖券还款: repay accrued interest first, then margin debt, remainder to cash
       let repaid = 0;
@@ -897,7 +909,16 @@
       state.cash += proceeds;
       state.shares -= shares;
       state.totalFee += fee;
-      if (state.shares === 0) state.costPrice = 0;
+
+      // 同花顺摊薄持仓成本：卖出净回款扣减持仓总成本，盈利减仓降低成本线（甚至负成本），亏损减仓抬高成本线
+      if (state.shares <= 0) {
+        state.shares = 0;
+        state.positionCostBasis = 0;
+        state.costPrice = 0;
+      } else {
+        state.positionCostBasis -= netProceeds;
+        state.costPrice = state.positionCostBasis / state.shares;
+      }
 
       state.trades.push({
         step: state.step,
@@ -915,7 +936,8 @@
       });
 
       const repayTip = repaid > 0.01 ? `（已还融 ${fmtMoney(repaid)}）` : '';
-      showToast(`卖出成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${repayTip}`, 'ok');
+      const costTip = state.shares > 0 ? ` · 新成本 ${window.KlineChart.fmtPrice(state.costPrice)}` : ' · 已清仓';
+      showToast(`卖出成交：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${repayTip}${costTip}`, 'ok');
     }
 
     chart.setData(
@@ -1168,6 +1190,7 @@
     state.totalInterestPaid = 0;
     state.liquidated = false;
     state.marginAlertLevel = 'safe';
+    state.positionCostBasis = 0;
     state.costPrice = 0;
     state.trades = [];
     $('result-card').classList.add('hidden');
@@ -2100,6 +2123,9 @@
       state.lockedShares = cs.lockedShares || 0;
       state.lockedOnStep = cs.lockedOnStep ?? -1;
       state.costPrice = cs.costPrice || 0;
+      state.positionCostBasis = typeof cs.positionCostBasis === 'number'
+        ? cs.positionCostBasis
+        : state.costPrice * state.shares;
       state.totalFee = cs.totalFee || 0;
       state.trades = Array.isArray(cs.trades) ? cs.trades : [];
       state.startRefPrice = cs.startRefPrice || state.dailyBars[state.startIdx]?.close || data.bars[0].close;
