@@ -28,6 +28,10 @@
 
   const INTRADAY_PERIODS = new Set(['min60', 'min30', 'min15', 'min5']);
   const SUB5_PER_DAY = 48;
+  const MARGIN_ANNUAL_RATE = 0.065; // A股主流券商两融年化利率 6.5%（按日 6.5%/360 计提）
+  const MARGIN_WARN_RATIO = 150;    // 警戒线 150%
+  const MARGIN_CALL_RATIO = 130;    // 追保线 130%
+  const MARGIN_LIQ_RATIO = 115;     // 强平线 115%
   const STATS_KEY = 'ths_zhixing_stats_v1';
   const THEME_KEY = 'ths_zhixing_theme_v1';
   const CHART_PREFS_KEY = 'ths_chart_prefs_v1';
@@ -72,9 +76,15 @@
     currentBars: [],
     revealedDates: null,
 
-    // Account & Position
+    // Account, Position & A-Share Margin Financing (融资融券)
+    leverage: 1,
     initialCash: 500000,
     cash: 500000,
+    marginDebt: 0,
+    accruedInterest: 0,
+    totalInterestPaid: 0,
+    marginAlertLevel: 'safe', // safe | warn | call | liquidated
+    liquidated: false,
     shares: 0,
     lockedShares: 0, // A-share T+1 bought today
     lockedOnStep: -1,
@@ -117,6 +127,10 @@
         startRefPrice: state.startRefPrice,
         trades: state.trades,
         drawings: chart ? chart.exportDrawings() : [],
+        marginDebt: state.marginDebt,
+        accruedInterest: state.accruedInterest,
+        totalInterestPaid: state.totalInterestPaid,
+        liquidated: state.liquidated,
         settled: state.settled
       }
     };
@@ -209,18 +223,32 @@
     $('ma-legend').textContent = state.fq === 'hfq' ? '后复权' : '前复权';
   }
 
-  // ---------- Account & Order UI Refresh ----------
+  // ---------- Account, Margin Financing & Order UI Refresh ----------
+  function getMarginMetrics(price) {
+    const mv = state.shares * price;
+    const debtTotal = state.marginDebt + state.accruedInterest;
+    const totalAssets = state.cash + mv;
+    const equity = totalAssets - debtTotal;
+    const maxDebt = state.leverage > 1 ? Math.max(0, equity * (state.leverage - 1)) : 0;
+    const availBorrow = Math.max(0, maxDebt - state.marginDebt);
+    const buyingPower = Math.max(0, state.cash + availBorrow);
+    const ratio = debtTotal > 0.01 ? (totalAssets / debtTotal) * 100 : null;
+    return { mv, debtTotal, totalAssets, equity, maxDebt, availBorrow, buyingPower, ratio };
+  }
+
   function refreshAccountUI() {
     const latest = getLatestDailyBar();
     const price = latest ? latest.close : 0;
-    const mv = state.shares * price;
-    const total = state.cash + mv;
-    const pnl = total - state.initialCash;
+    const m = getMarginMetrics(price);
+    const pnl = m.equity - state.initialCash;
     const pnlPct = state.initialCash > 0 ? (pnl / state.initialCash) * 100 : 0;
 
-    $('val-total').textContent = fmtMoney(total);
-    $('val-cash').textContent = fmtMoney(state.cash);
-    $('val-mv').textContent = fmtMoney(mv);
+    $('lbl-total').textContent = state.leverage > 1 ? '自有净资产' : '总资产';
+    $('lbl-cash').textContent = state.leverage > 1 ? '可用额度' : '可用资金';
+
+    $('val-total').textContent = fmtMoney(m.equity);
+    $('val-cash').textContent = fmtMoney(state.leverage > 1 ? m.buyingPower : state.cash);
+    $('val-mv').textContent = fmtMoney(m.mv);
 
     const pnlEl = $('val-pnl');
     const sign = pnl > 0 ? '+' : '';
@@ -235,6 +263,36 @@
       $('pos-info').textContent = '未持仓';
     }
 
+    const marginEl = $('margin-info');
+    if (state.leverage > 1) {
+      marginEl.classList.remove('hidden');
+      const totalInt = state.totalInterestPaid + state.accruedInterest;
+      if (m.debtTotal > 0.01) {
+        const ratioVal = m.ratio ?? 999;
+        let statusText = '安全';
+        let cls = 'margin-info num';
+        if (state.liquidated || ratioVal <= MARGIN_LIQ_RATIO) {
+          statusText = '触发强平';
+          cls += ' margin-danger';
+        } else if (ratioVal <= MARGIN_CALL_RATIO) {
+          statusText = '追保预警';
+          cls += ' margin-danger';
+        } else if (ratioVal <= MARGIN_WARN_RATIO) {
+          statusText = '警戒区';
+          cls += ' margin-warn';
+        }
+        marginEl.className = cls;
+        marginEl.textContent =
+          `融资负债 ${fmtMoney(state.marginDebt)} · 维保 ${ratioVal.toFixed(1)}%（${statusText}）· 利息 ${fmtMoney(totalInt)}`;
+      } else {
+        marginEl.className = 'margin-info num';
+        marginEl.textContent =
+          `${state.leverage}x两融 · 现金 ${fmtMoney(state.cash)} · 可融 ${fmtMoney(m.availBorrow)} · 利率 6.5%`;
+      }
+    } else {
+      marginEl.classList.add('hidden');
+    }
+
     $('order-price-tag').textContent = latest ? `现价 ${window.KlineChart.fmtPrice(price)}` : '现价 --';
     refreshOrderEstimate();
   }
@@ -246,14 +304,20 @@
     const feeRate = getFeeRate(state.market, state.side);
 
     if (!latest || execPrice <= 0) {
-      return { shares: 0, amount: 0, fee: 0, execPrice: 0, mktPrice: 0 };
+      return { shares: 0, amount: 0, fee: 0, borrow: 0, repay: 0, execPrice: 0, mktPrice: 0 };
     }
 
+    const m = getMarginMetrics(mktPrice);
     let shares = 0;
+    let borrow = 0;
+    let repay = 0;
+
     if (state.side === 'buy') {
-      const budget = state.cash * state.ratio;
+      const budget = m.buyingPower * state.ratio;
       const maxAffordable = Math.floor(budget / (execPrice * (1 + feeRate)) / 100) * 100;
       shares = Math.max(0, maxAffordable);
+      const totalNeed = shares * execPrice * (1 + feeRate);
+      borrow = Math.max(0, totalNeed - state.cash);
     } else {
       const sellable = getSellableShares();
       if (state.ratio >= 0.999) {
@@ -262,16 +326,24 @@
         shares = Math.floor((sellable * state.ratio) / 100) * 100;
         if (shares === 0 && sellable >= 100) shares = 100;
       }
+      const proceeds = shares * execPrice * (1 - feeRate);
+      repay = Math.min(proceeds, m.debtTotal);
     }
 
     const amount = shares * execPrice;
     const fee = amount * feeRate;
-    return { shares, amount, fee, execPrice, mktPrice };
+    return { shares, amount, fee, borrow, repay, execPrice, mktPrice };
   }
 
   function refreshOrderEstimate() {
-    const { shares, amount, fee } = computeOrderPreview();
-    $('est-fee').textContent = `预计 ${shares} 股 · 金额 ${fmtMoney(amount)} · 手续费 ${fmtMoney(fee)}`;
+    const { shares, amount, fee, borrow, repay } = computeOrderPreview();
+    let extra = '';
+    if (state.side === 'buy' && borrow > 0.01) {
+      extra = `（含融资 ${fmtMoney(borrow)}）`;
+    } else if (state.side === 'sell' && repay > 0.01) {
+      extra = `（优先还融 ${fmtMoney(repay)}）`;
+    }
+    $('est-fee').textContent = `预计 ${shares} 股 · 金额 ${fmtMoney(amount)}${extra} · 手续费 ${fmtMoney(fee)}`;
 
     // Every timeframe (日/周/月/60/30/15/5分) is synchronized and tradeable immediately on start!
     const canTrade = state.active && !state.settled;
@@ -318,13 +390,14 @@
     const fq = $('sel-fq').value;
     const mode = $('sel-mode').value;
     const difficulty = $('sel-difficulty').value;
+    const leverage = parseFloat($('sel-leverage').value) || 1;
     const prevLevelId = state.levelId;
 
     try {
       const resp = await fetch('/api/level/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ market, initialCash, duration, fq, mode, difficulty, prevLevelId })
+        body: JSON.stringify({ market, initialCash, duration, fq, mode, difficulty, leverage, prevLevelId })
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || '开局失败');
@@ -338,6 +411,7 @@
       state.fq = data.fq;
       state.mode = data.mode;
       state.difficulty = data.difficulty;
+      state.leverage = data.leverage || 1;
       state.limitPct = data.limitPct;
       state.startIdx = data.startIdx;
       state.step = 0;
@@ -351,6 +425,11 @@
 
       state.initialCash = initialCash;
       state.cash = initialCash;
+      state.marginDebt = 0;
+      state.accruedInterest = 0;
+      state.totalInterestPaid = 0;
+      state.marginAlertLevel = 'safe';
+      state.liquidated = false;
       state.shares = 0;
       state.lockedShares = 0;
       state.lockedOnStep = -1;
@@ -383,26 +462,33 @@
       }
       syncChartOptions();
 
-      // Special mode: sellwave (主升浪全程 — starts fully invested before takeoff!)
+      // Special mode: sellwave (主升浪全程 — starts fully invested, respecting selected leverage!)
       if (mode === 'sellwave' && state.startRefPrice > 0) {
         const feeRate = getFeeRate(market, 'buy');
-        const lots = Math.floor(initialCash / (state.startRefPrice * (1 + feeRate)) / 100) * 100;
+        const targetBudget = initialCash * state.leverage;
+        const lots = Math.floor(targetBudget / (state.startRefPrice * (1 + feeRate)) / 100) * 100;
         if (lots >= 100) {
           const amt = lots * state.startRefPrice;
           const fee = amt * feeRate;
+          const totalCost = amt + fee;
           state.shares = lots;
-          state.costPrice = state.startRefPrice;
-          state.cash = Math.max(0, initialCash - amt - fee);
+          state.costPrice = totalCost / lots;
+          if (totalCost <= state.cash) {
+            state.cash -= totalCost;
+          } else {
+            const borrow = totalCost - state.cash;
+            state.cash = 0;
+            state.marginDebt += borrow;
+          }
           state.totalFee += fee;
-          // Initial position is unlocked (acquired prior to start)
           state.lockedShares = 0;
           state.lockedOnStep = -1;
-          showToast(
-            `已在主升浪启动前满仓 ${(initialCash / 10000).toFixed(0)}w，全程可买卖；开局满仓没钱买，卖出后才可买`,
-            'ok',
-            4500
-          );
+          const levHint = state.leverage > 1 ? `（${state.leverage}x两融，已融资 ${fmtMoney(state.marginDebt)}）` : '';
+          showToast(`已在主升浪启动前满仓${levHint}，全程可买卖`, 'ok', 4200);
         }
+      } else if (state.leverage > 1) {
+        const thresholdTip = initialCash < 500000 ? '（注：A股实盘两融门槛为50万，模拟仍可体验）' : '';
+        showToast(`已开通 ${state.leverage}x A股两融杠杆（警戒150%/追保130%/强平115% · 年化6.5%）${thresholdTip}`, 'info', 3800);
       } else {
         showToast('开局成功！可立即下单或点击「下一根 ▶」/ 空格推进 K 线', 'info', 2600);
       }
@@ -411,8 +497,9 @@
       const mBadge = $('market-badge');
       mBadge.textContent = market === 'hk' ? '港股' : 'A股';
       mBadge.className = 'ths-badge ' + (market === 'hk' ? 'badge-hk' : 'badge-a');
-      $('diff-badge').textContent = `${DIFF_LABELS[difficulty]} · ${MODE_LABELS[mode]}`;
-      $('rule-tag').textContent = market === 'hk' ? '港股 T+0 · 无涨跌停' : `A股 T+1 · ${state.limitPct || 10}%涨跌停`;
+      const levTag = state.leverage > 1 ? ` · ${state.leverage}x两融` : '';
+      $('diff-badge').textContent = `${DIFF_LABELS[difficulty]} · ${MODE_LABELS[mode]}${levTag}`;
+      $('rule-tag').textContent = (market === 'hk' ? '港股 T+0 · 无涨跌停' : `A股 T+1 · ${state.limitPct || 10}%涨跌停`) + levTag;
 
       $('setup-card').classList.add('hidden');
       $('result-card').classList.add('hidden');
@@ -497,11 +584,18 @@
       const snap = await resp.json();
       if (!resp.ok) throw new Error(snap.error || '推进失败');
 
+      const prevStep = state.step;
       state.step = snap.step;
       state.sub5 = snap.sub5;
       state.clock = snap.clock || '15:00';
       state.dailyBars = snap.dailyBars;
       state.currentBars = snap.bars;
+
+      // Accrue daily A-share margin financing interest (6.5% / 360 per trading day)
+      const dayDelta = Math.max(0, state.step - prevStep);
+      if (dayDelta > 0 && state.marginDebt > 0.01) {
+        state.accruedInterest += state.marginDebt * (MARGIN_ANNUAL_RATE / 360) * dayDelta;
+      }
 
       // Unlock A-share T+1 shares once we enter a new trading day
       if (state.lockedOnStep < state.step) {
@@ -512,6 +606,72 @@
       const latest = getLatestDailyBar();
       if (latest && state.orderType === 'market') {
         $('inp-price').value = latest.close.toFixed(2);
+      }
+
+      // A-share margin risk control check (150% warn / 130% margin call / 115% forced liquidation)
+      if (latest && state.leverage > 1 && (state.marginDebt + state.accruedInterest) > 0.01) {
+        const m = getMarginMetrics(latest.close);
+        if ((m.ratio !== null && m.ratio <= MARGIN_LIQ_RATIO) || m.equity <= 0) {
+          // Forced liquidation!
+          const feeRate = getFeeRate(state.market, 'sell');
+          const liqShares = state.shares;
+          if (liqShares > 0) {
+            const amt = liqShares * latest.close;
+            const fee = amt * feeRate;
+            let proceeds = amt - fee;
+            const payInt = Math.min(proceeds, state.accruedInterest);
+            state.accruedInterest -= payInt;
+            state.totalInterestPaid += payInt;
+            proceeds -= payInt;
+            const payDebt = Math.min(proceeds, state.marginDebt);
+            state.marginDebt -= payDebt;
+            proceeds -= payDebt;
+            state.cash = Math.max(0, state.cash + proceeds);
+            state.shares = 0;
+            state.lockedShares = 0;
+            state.costPrice = 0;
+            state.totalFee += fee;
+            state.trades.push({
+              step: state.step,
+              sub5: state.sub5,
+              clock: state.clock,
+              barIdx: state.dailyBars.length - 1,
+              side: 'sell',
+              shares: liqShares,
+              price: latest.close,
+              amount: amt,
+              fee,
+              forced: true
+            });
+          }
+          state.liquidated = true;
+          state.marginAlertLevel = 'liquidated';
+          chart.setData(
+            state.currentBars,
+            state.limitPct,
+            state.period,
+            mapTradesToCurrentPeriod(state.currentBars),
+            null,
+            state.period === 'day' ? state.revealedDates : null
+          );
+          refreshAccountUI();
+          updatePlayPosUI();
+          showToast('⚠️ 维持担保比例跌破 115% 平仓线，已触发 A股两融强制平仓！', 'error', 5000);
+          await settleLevel();
+          return;
+        } else if (m.ratio !== null && m.ratio <= MARGIN_CALL_RATIO) {
+          if (state.marginAlertLevel !== 'call') {
+            state.marginAlertLevel = 'call';
+            showToast(`⚠️ 维持担保比例 ${m.ratio.toFixed(1)}% 跌破 130% 追保线！低于 115% 将强制平仓`, 'error', 4200);
+          }
+        } else if (m.ratio !== null && m.ratio <= MARGIN_WARN_RATIO) {
+          if (state.marginAlertLevel === 'safe') {
+            state.marginAlertLevel = 'warn';
+            showToast(`⚠️ 维持担保比例 ${m.ratio.toFixed(1)}% 低于 150% 警戒线，注意控制杠杆风险`, 'info', 3400);
+          }
+        } else {
+          state.marginAlertLevel = 'safe';
+        }
       }
 
       chart.setData(
@@ -569,18 +729,27 @@
     const distMa20Pct = ma20 > 0 ? ((execPrice - ma20) / ma20) * 100 : 0;
 
     if (state.side === 'buy') {
-      const budget = state.cash * state.ratio;
+      const m = getMarginMetrics(execPrice);
+      const budget = m.buyingPower * state.ratio;
       const shares = Math.floor(budget / (execPrice * (1 + feeRate)) / 100) * 100;
       if (shares < 100) {
-        showToast('可用资金不足买入 1 手（100股）', 'error');
+        showToast(state.leverage > 1 ? '可用现金与可融额度不足买入 1 手（100股）' : '可用资金不足买入 1 手（100股）', 'error');
         return;
       }
       const amt = shares * execPrice;
       const fee = amt * feeRate;
+      const totalCost = amt + fee;
       const newTotalShares = state.shares + shares;
-      const newCost = (state.shares * state.costPrice + amt + fee) / newTotalShares;
+      const newCost = (state.shares * state.costPrice + totalCost) / newTotalShares;
 
-      state.cash -= (amt + fee);
+      let borrowed = 0;
+      if (totalCost <= state.cash) {
+        state.cash -= totalCost;
+      } else {
+        borrowed = totalCost - state.cash;
+        state.cash = 0;
+        state.marginDebt += borrowed;
+      }
       state.shares = newTotalShares;
       state.costPrice = newCost;
       state.totalFee += fee;
@@ -600,11 +769,13 @@
         price: execPrice,
         amount: amt,
         fee,
+        borrowed,
         ma20,
         distMa20Pct
       });
 
-      showToast(`买入成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}`, 'ok');
+      const borrowTip = borrowed > 0.01 ? `（含融资 ${fmtMoney(borrowed)}）` : '';
+      showToast(`买入成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${borrowTip}`, 'ok');
     } else {
       const sellable = getSellableShares();
       if (sellable <= 0) {
@@ -621,8 +792,25 @@
 
       const amt = shares * execPrice;
       const fee = amt * feeRate;
+      let proceeds = amt - fee;
 
-      state.cash += (amt - fee);
+      // A-share 卖券还款: repay accrued interest first, then margin debt, remainder to cash
+      let repaid = 0;
+      if (state.accruedInterest > 0.001) {
+        const payInt = Math.min(proceeds, state.accruedInterest);
+        state.accruedInterest -= payInt;
+        state.totalInterestPaid += payInt;
+        proceeds -= payInt;
+        repaid += payInt;
+      }
+      if (state.marginDebt > 0.001 && proceeds > 0) {
+        const payDebt = Math.min(proceeds, state.marginDebt);
+        state.marginDebt -= payDebt;
+        proceeds -= payDebt;
+        repaid += payDebt;
+      }
+
+      state.cash += proceeds;
       state.shares -= shares;
       state.totalFee += fee;
       if (state.shares === 0) state.costPrice = 0;
@@ -637,11 +825,13 @@
         price: execPrice,
         amount: amt,
         fee,
+        repaid,
         ma20,
         distMa20Pct
       });
 
-      showToast(`卖出成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}`, 'ok');
+      const repayTip = repaid > 0.01 ? `（已还融 ${fmtMoney(repaid)}）` : '';
+      showToast(`卖出成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${repayTip}`, 'ok');
     }
 
     chart.setData(
@@ -672,20 +862,29 @@
 
       const latest = getLatestDailyBar();
       const endPrice = latest ? latest.close : state.startRefPrice;
-      const finalTotal = state.cash + state.shares * endPrice;
+      const endMetrics = getMarginMetrics(endPrice);
+      const finalTotal = endMetrics.equity;
       const pnl = finalTotal - state.initialCash;
       const retPct = state.initialCash > 0 ? (pnl / state.initialCash) * 100 : 0;
       const holdRetPct = state.startRefPrice > 0 ? ((endPrice - state.startRefPrice) / state.startRefPrice) * 100 : 0;
+      const totalInterest = state.totalInterestPaid + state.accruedInterest;
 
       const pnlCls = pnl > 0.005 ? 'up' : pnl < -0.005 ? 'down' : 'flat';
       const sign = pnl > 0 ? '+' : '';
 
-      // 1. Financial summary
+      // 1. Financial summary (includes leverage & margin interest when enabled)
+      const marginCells = state.leverage > 1
+        ? `
+          <div class="res-cell"><div class="res-k">两融杠杆</div><div class="res-v num">${state.leverage}x${state.liquidated ? '（已强平）' : ''}</div></div>
+          <div class="res-cell"><div class="res-k">累计融资利息</div><div class="res-v num">${fmtMoney(totalInterest)}</div></div>
+        `
+        : '';
       $('result-body').innerHTML = `
         <div class="res-cell"><div class="res-k">起始资金</div><div class="res-v num">${fmtMoney(state.initialCash)}</div></div>
-        <div class="res-cell"><div class="res-k">最终总资产</div><div class="res-v num">${fmtMoney(finalTotal)}</div></div>
+        <div class="res-cell"><div class="res-k">${state.leverage > 1 ? '最终自有净资产' : '最终总资产'}</div><div class="res-v num">${fmtMoney(finalTotal)}</div></div>
         <div class="res-cell"><div class="res-k">剩余持仓</div><div class="res-v num">${state.shares} 股</div></div>
         <div class="res-cell"><div class="res-k">累计手续费</div><div class="res-v num">${fmtMoney(state.totalFee)}</div></div>
+        ${marginCells}
         <div class="res-cell span-2">
           <div class="res-k">本关盈亏</div>
           <div class="res-v num ${pnlCls}">${sign}${fmtMoney(pnl)}（${sign}${retPct.toFixed(2)}%）</div>
@@ -773,6 +972,12 @@
         bullets.push(`本关共交易 ${state.trades.length} 笔，频率偏高（累计手续费 ${fmtMoney(state.totalFee)}），减少无效换手可提升净收益。`);
       } else {
         bullets.push(`交易节奏克制（共 ${state.trades.length} 笔，手续费 ${fmtMoney(state.totalFee)}），继续保持耐心等待高胜率形态。`);
+      }
+
+      if (state.liquidated) {
+        bullets.unshift('🚨 本关因维持担保比例跌破 115% 平仓线触发 A股两融强制平仓——高杠杆下必须前置止损，绝不可死扛跌破 130% 追保线。');
+      } else if (state.leverage > 1 && totalInterest > 0) {
+        bullets.push(`本关启用 ${state.leverage}x 两融杠杆，累计融资利息 ${fmtMoney(totalInterest)}，注意持仓周期与资金成本匹配。`);
       }
 
       $('review-comment').innerHTML = `<ul>${bullets.map(x => `<li>${x}</li>`).join('')}</ul>`;
@@ -868,6 +1073,11 @@
     state.revealedDates = null;
     state.shares = 0;
     state.lockedShares = 0;
+    state.marginDebt = 0;
+    state.accruedInterest = 0;
+    state.totalInterestPaid = 0;
+    state.liquidated = false;
+    state.marginAlertLevel = 'safe';
     state.costPrice = 0;
     state.trades = [];
     $('result-card').classList.add('hidden');
@@ -1548,6 +1758,7 @@
       state.fq = data.fq;
       state.mode = data.mode;
       state.difficulty = data.difficulty;
+      state.leverage = data.leverage || 1;
       state.limitPct = data.limitPct;
       state.startIdx = data.startIdx;
       state.step = data.step || 0;
@@ -1561,6 +1772,11 @@
 
       state.initialCash = data.initialCash || 500000;
       state.cash = typeof cs.cash === 'number' ? cs.cash : state.initialCash;
+      state.marginDebt = cs.marginDebt || 0;
+      state.accruedInterest = cs.accruedInterest || 0;
+      state.totalInterestPaid = cs.totalInterestPaid || 0;
+      state.liquidated = !!cs.liquidated;
+      state.marginAlertLevel = 'safe';
       state.shares = cs.shares || 0;
       state.lockedShares = cs.lockedShares || 0;
       state.lockedOnStep = cs.lockedOnStep ?? -1;
@@ -1576,12 +1792,14 @@
       $('sel-fq').value = state.fq;
       $('sel-mode').value = state.mode;
       $('sel-difficulty').value = state.difficulty;
+      $('sel-leverage').value = String(state.leverage);
 
       const mBadge = $('market-badge');
       mBadge.textContent = state.market === 'hk' ? '港股' : 'A股';
       mBadge.className = 'ths-badge ' + (state.market === 'hk' ? 'badge-hk' : 'badge-a');
-      $('diff-badge').textContent = `${DIFF_LABELS[state.difficulty]} · ${MODE_LABELS[state.mode]}`;
-      $('rule-tag').textContent = state.market === 'hk' ? '港股 T+0 · 无涨跌停' : `A股 T+1 · ${state.limitPct || 10}%涨跌停`;
+      const levTag = state.leverage > 1 ? ` · ${state.leverage}x两融` : '';
+      $('diff-badge').textContent = `${DIFF_LABELS[state.difficulty]} · ${MODE_LABELS[state.mode]}${levTag}`;
+      $('rule-tag').textContent = (state.market === 'hk' ? '港股 T+0 · 无涨跌停' : `A股 T+1 · ${state.limitPct || 10}%涨跌停`) + levTag;
 
       $('setup-card').classList.add('hidden');
       $('result-card').classList.add('hidden');

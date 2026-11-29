@@ -1014,6 +1014,29 @@ html, body {
   line-height: 1.45;
 }
 
+.margin-info {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text-dim);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+  line-height: 1.5;
+}
+
+.margin-info.margin-warn {
+  border-color: var(--ths-gold);
+  color: var(--ths-gold);
+  background: rgba(217, 167, 38, 0.1);
+}
+
+.margin-info.margin-danger {
+  border-color: var(--up-color);
+  color: var(--up-color);
+  background: rgba(223, 60, 60, 0.14);
+  font-weight: 600;
+}
+
 /* Trade Card */
 .trade-body {
   display: flex;

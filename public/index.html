@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>天才证明器 · 同花顺操盘终端</title>
-  <link rel="stylesheet" href="/styles.css?v=6" />
+  <link rel="stylesheet" href="/styles.css?v=7" />
 </head>
 <body>
   <!-- 同花顺风格顶部行情终端栏（无反馈功能） -->
@@ -285,13 +285,24 @@
             </select>
           </div>
 
-          <div class="field">
-            <label for="sel-difficulty">训练难度</label>
-            <select id="sel-difficulty">
-              <option value="full" selected>初级 · 显示均线、缺口与涨跌停</option>
-              <option value="basic">中级 · 仅显示均线</option>
-              <option value="off">高级 · 纯裸K线，自主判断</option>
-            </select>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="sel-difficulty">训练难度</label>
+              <select id="sel-difficulty">
+                <option value="full" selected>初级 · 均线/缺口/涨跌停</option>
+                <option value="basic">中级 · 仅显示均线</option>
+                <option value="off">高级 · 纯裸K线</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sel-leverage">A股两融杠杆</label>
+              <select id="sel-leverage">
+                <option value="1" selected>1x（不开通杠杆）</option>
+                <option value="1.5">1.5x（轻仓两融）</option>
+                <option value="2">2.0x（100%保证金）</option>
+                <option value="2.25">2.25x（80%顶格两融）</option>
+              </select>
+            </div>
           </div>
 
           <button type="button" id="btn-start" class="btn-primary btn-ths-red">开始本关</button>
@@ -389,11 +400,11 @@
         <div class="card-body">
           <div class="acct-grid">
             <div class="acct-item">
-              <div class="acct-label">总资产</div>
+              <div class="acct-label" id="lbl-total">总资产</div>
               <div class="acct-val num" id="val-total">500,000.00</div>
             </div>
             <div class="acct-item">
-              <div class="acct-label">可用资金</div>
+              <div class="acct-label" id="lbl-cash">可用资金</div>
               <div class="acct-val num" id="val-cash">500,000.00</div>
             </div>
             <div class="acct-item">
@@ -406,6 +417,7 @@
             </div>
           </div>
           <div class="pos-info num" id="pos-info">未持仓</div>
+          <div class="margin-info num hidden" id="margin-info"></div>
         </div>
       </section>
 
@@ -523,8 +535,8 @@
     <button type="button" id="m-btn-sell" class="m-btn m-sell" disabled>卖出</button>
   </div>
 
-  <script src="/indicators.js?v=6"></script>
-  <script src="/chart.js?v=6"></script>
-  <script src="/app.js?v=6"></script>
+  <script src="/indicators.js?v=7"></script>
+  <script src="/chart.js?v=7"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>

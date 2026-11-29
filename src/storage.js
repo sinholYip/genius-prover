@@ -100,6 +100,7 @@ function saveActiveSession(session, clientState) {
     fq: session.fq,
     mode: session.mode,
     difficulty: session.difficulty,
+    leverage: session.leverage || 1,
     initialCash: session.initialCash,
     stock: session.stock,
     allBars: session.allBars,

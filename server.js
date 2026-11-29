@@ -290,6 +290,7 @@ async function handleApi(req, res, urlObj) {
       fq: session.fq,
       mode: session.mode,
       difficulty: session.difficulty,
+      leverage: session.leverage || 1,
       initialCash: session.initialCash,
       limitPct: session.stock.limitPct,
       startIdx: session.startIdx,
@@ -324,6 +325,8 @@ async function handleApi(req, res, urlObj) {
     const fq = body.fq === 'hfq' ? 'hfq' : 'qfq';
     const mode = ['random', 'trend', 'range', 'trap', 'sellwave', 'pattern'].includes(body.mode) ? body.mode : 'random';
     const difficulty = ['full', 'basic', 'off'].includes(body.difficulty) ? body.difficulty : 'full';
+    const rawLev = Number(body.leverage);
+    const leverage = [1, 1.5, 2, 2.25].includes(rawLev) ? rawLev : 1;
     const initialCash = Math.max(10000, Number(body.initialCash) || 500000);
     const prevSession = body.prevLevelId ? SESSIONS.get(body.prevLevelId) : null;
     const excludeCode = prevSession?.stock?.code || null;
@@ -342,6 +345,7 @@ async function handleApi(req, res, urlObj) {
       fq,
       mode,
       difficulty,
+      leverage,
       initialCash,
       stock: level.stock,
       allBars: level.bars, // pre-context + playable + future
@@ -368,6 +372,10 @@ async function handleApi(req, res, urlObj) {
       totalFee: 0,
       trades: [],
       drawings: [],
+      marginDebt: 0,
+      accruedInterest: 0,
+      totalInterestPaid: 0,
+      liquidated: false,
       settled: false
     });
     return sendJson(res, 200, {
@@ -377,6 +385,7 @@ async function handleApi(req, res, urlObj) {
       fq,
       mode,
       difficulty,
+      leverage,
       initialCash,
       limitPct: session.stock.limitPct,
       startIdx: session.startIdx,
