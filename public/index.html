@@ -111,24 +111,90 @@
         <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
         <div class="main-chart-wrap" id="main-chart-wrap">
           <canvas id="main-chart"></canvas>
-          <!-- 同花顺风格画线选中浮空编辑条 -->
+          <!-- 同花顺风格可拖动图标浮空编辑 Bar -->
           <div id="draw-float-bar" class="draw-float-bar hidden" role="toolbar" aria-label="画线工具条">
-            <span id="dfb-type" class="dfb-type">趋势线</span>
-            <span class="dfb-sep"></span>
-            <div class="dfb-colors" id="dfb-colors">
-              <button type="button" class="dfb-color" data-color="#3ca8dc" style="background:#3ca8dc" title="青蓝"></button>
-              <button type="button" class="dfb-color" data-color="#e6b422" style="background:#e6b422" title="金黄"></button>
-              <button type="button" class="dfb-color" data-color="#df3c3c" style="background:#df3c3c" title="珊瑚红"></button>
-              <button type="button" class="dfb-color" data-color="#1cc25d" style="background:#1cc25d" title="翠绿"></button>
-              <button type="button" class="dfb-color" data-color="#c458d6" style="background:#c458d6" title="亮紫"></button>
-              <button type="button" class="dfb-color" data-color="#e6e7ea" style="background:#e6e7ea" title="银白"></button>
+            <div id="dfb-drag" class="dfb-drag" title="按住自由拖动工具条">
+              <svg viewBox="0 0 10 16" width="10" height="14" fill="currentColor">
+                <circle cx="2.5" cy="3" r="1.2"/><circle cx="7.5" cy="3" r="1.2"/>
+                <circle cx="2.5" cy="8" r="1.2"/><circle cx="7.5" cy="8" r="1.2"/>
+                <circle cx="2.5" cy="13" r="1.2"/><circle cx="7.5" cy="13" r="1.2"/>
+              </svg>
             </div>
-            <span class="dfb-sep"></span>
-            <button type="button" id="dfb-width" class="dfb-btn" title="切换线宽">细线</button>
-            <button type="button" id="dfb-style" class="dfb-btn" title="切换实线/虚线">实线</button>
-            <button type="button" id="dfb-lock" class="dfb-btn" title="锁定/解锁位置">锁定</button>
-            <span class="dfb-sep"></span>
-            <button type="button" id="dfb-delete" class="dfb-btn dfb-del" title="删除画线 (Delete)">删除</button>
+
+            <button type="button" id="dfb-color-btn" class="dfb-icon-btn" title="颜色">
+              <span id="dfb-color-swatch" class="dfb-swatch"></span>
+            </button>
+
+            <button type="button" id="dfb-stroke-btn" class="dfb-icon-btn" title="线型与粗细">
+              <svg id="dfb-stroke-svg" viewBox="0 0 18 16" width="16" height="14">
+                <line id="dfb-stroke-line" x1="1" y1="8" x2="17" y2="8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+
+            <button type="button" id="dfb-settings-btn" class="dfb-icon-btn" title="坐标设置">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3.2"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+              </svg>
+            </button>
+
+            <button type="button" id="dfb-lock" class="dfb-icon-btn" title="锁定/解锁位置">
+              <svg id="dfb-lock-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="11" width="14" height="10" rx="1.5"/>
+                <path id="dfb-lock-shackle" d="M8 11V7a4 4 0 0 1 7.6-1.7"/>
+                <circle cx="12" cy="16" r="1" fill="currentColor"/>
+              </svg>
+            </button>
+
+            <button type="button" id="dfb-delete" class="dfb-icon-btn dfb-del" title="删除画线 (Delete)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>
+                <path d="M19 6l-1 14a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20L5 6"/>
+                <line x1="10" y1="11" x2="10" y2="17"/>
+                <line x1="14" y1="11" x2="14" y2="17"/>
+              </svg>
+            </button>
+
+            <!-- 颜色弹出面板 -->
+            <div id="dfb-pop-color" class="dfb-popover hidden">
+              <div class="dfb-colors" id="dfb-colors">
+                <button type="button" class="dfb-color" data-color="#e6b422" style="background:#e6b422" title="金黄"></button>
+                <button type="button" class="dfb-color" data-color="#3ca8dc" style="background:#3ca8dc" title="青蓝"></button>
+                <button type="button" class="dfb-color" data-color="#df3c3c" style="background:#df3c3c" title="珊瑚红"></button>
+                <button type="button" class="dfb-color" data-color="#1cc25d" style="background:#1cc25d" title="翠绿"></button>
+                <button type="button" class="dfb-color" data-color="#c458d6" style="background:#c458d6" title="亮紫"></button>
+                <button type="button" class="dfb-color" data-color="#e6e7ea" style="background:#e6e7ea" title="银白"></button>
+              </div>
+            </div>
+
+            <!-- 线宽/线型弹出面板 -->
+            <div id="dfb-pop-stroke" class="dfb-popover hidden">
+              <div class="dfb-pop-row">
+                <span class="dfb-pop-lbl">粗细</span>
+                <button type="button" class="dfb-opt" data-width="1">1px</button>
+                <button type="button" class="dfb-opt" data-width="1.5">2px</button>
+                <button type="button" class="dfb-opt" data-width="2.5">3px</button>
+              </div>
+              <div class="dfb-pop-row">
+                <span class="dfb-pop-lbl">线型</span>
+                <button type="button" class="dfb-opt" data-dashed="0">实线</button>
+                <button type="button" class="dfb-opt" data-dashed="1">虚线</button>
+              </div>
+            </div>
+
+            <!-- 坐标设置弹出面板 -->
+            <div id="dfb-pop-settings" class="dfb-popover hidden">
+              <div class="dfb-pop-title" id="dfb-type">画线设置</div>
+              <div class="dfb-pop-row">
+                <span class="dfb-pop-lbl">点1价</span>
+                <input type="number" id="dfb-p1" class="dfb-num-inp num" step="0.01" />
+              </div>
+              <div class="dfb-pop-row" id="dfb-p2-row">
+                <span class="dfb-pop-lbl">点2价</span>
+                <input type="number" id="dfb-p2" class="dfb-num-inp num" step="0.01" />
+              </div>
+            </div>
           </div>
           <div class="empty-overlay" id="empty-overlay">
             <div class="empty-box">

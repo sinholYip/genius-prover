@@ -910,46 +910,93 @@
   }
 
   const DRAW_TYPE_LABELS = {
-    hline: '水平线',
-    tline: '趋势线',
-    ray: '射线',
-    measure: '度量目标'
+    hline: '水平线设置',
+    tline: '趋势线设置',
+    ray: '射线设置',
+    measure: '度量目标设置'
   };
+
+  // Remembers manual bar drag position while a drawing stays selected
+  const floatBarState = {
+    pinnedForId: null,
+    dragging: false,
+    offsetX: 0,
+    offsetY: 0,
+    left: 0,
+    top: 0
+  };
+
+  function closeFloatPopovers() {
+    $('dfb-pop-color').classList.add('hidden');
+    $('dfb-pop-stroke').classList.add('hidden');
+    $('dfb-pop-settings').classList.add('hidden');
+  }
 
   function updateFloatingDrawBar(detail) {
     const bar = $('draw-float-bar');
     if (!detail || !detail.drawing) {
       bar.classList.add('hidden');
+      closeFloatPopovers();
+      floatBarState.pinnedForId = null;
       return;
     }
 
     const d = detail.drawing;
-    $('dfb-type').textContent = DRAW_TYPE_LABELS[d.type] || '画线';
+    const isNewSel = floatBarState.pinnedForId && floatBarState.pinnedForId !== d.id;
+    if (isNewSel) {
+      floatBarState.pinnedForId = null;
+      closeFloatPopovers();
+    }
 
-    // Color swatches active state
+    // Color square swatch
+    $('dfb-color-swatch').style.background = d.color || '#e6b422';
     document.querySelectorAll('#dfb-colors .dfb-color').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.color.toLowerCase() === (d.color || '').toLowerCase());
     });
 
-    // Width / style / lock button labels
+    // Stroke preview line
     const lw = d.lineWidth || 1.5;
-    $('dfb-width').textContent = lw <= 1.1 ? '细线' : lw <= 1.8 ? '中线' : '粗线';
-    $('dfb-style').textContent = d.dashed ? '虚线' : '实线';
-    $('dfb-lock').textContent = d.locked ? '已锁' : '锁定';
+    const sLine = $('dfb-stroke-line');
+    sLine.setAttribute('stroke-width', lw <= 1.1 ? '1.3' : lw <= 1.8 ? '2.2' : '3.2');
+    sLine.setAttribute('stroke-dasharray', d.dashed ? '4 3' : '');
+
+    document.querySelectorAll('#dfb-pop-stroke [data-width]').forEach(btn => {
+      btn.classList.toggle('active', Math.abs(parseFloat(btn.dataset.width) - lw) < 0.25);
+    });
+    document.querySelectorAll('#dfb-pop-stroke [data-dashed]').forEach(btn => {
+      btn.classList.toggle('active', (btn.dataset.dashed === '1') === !!d.dashed);
+    });
+
+    // Lock icon (closed vs open shackle)
     $('dfb-lock').classList.toggle('active', !!d.locked);
+    $('dfb-lock-shackle').setAttribute('d', d.locked ? 'M8 11V7a4 4 0 0 1 8 0v4' : 'M8 11V7a4 4 0 0 1 7.6-1.7');
+
+    // Settings inputs
+    $('dfb-type').textContent = DRAW_TYPE_LABELS[d.type] || '画线设置';
+    if (d.points[0] && document.activeElement !== $('dfb-p1')) {
+      $('dfb-p1').value = Number(d.points[0].price).toFixed(3);
+    }
+    const hasP2 = d.points.length >= 2;
+    $('dfb-p2-row').classList.toggle('hidden', !hasP2);
+    if (hasP2 && document.activeElement !== $('dfb-p2')) {
+      $('dfb-p2').value = Number(d.points[1].price).toFixed(3);
+    }
 
     bar.classList.remove('hidden');
 
-    // Clamp floating bar inside main-chart-wrap
-    const barW = bar.offsetWidth || 310;
+    // Position bar (respect manual drag position if user dragged the grip handle!)
+    if (floatBarState.pinnedForId === d.id) return;
+    const barW = bar.offsetWidth || 168;
     const barH = bar.offsetHeight || 30;
     const plotW = detail.plotW || 600;
     const plotH = detail.plotH || 300;
     const left = Math.max(8, Math.min(plotW - barW - 8, detail.x - barW / 2));
-    let top = detail.y - barH - 12;
+    let top = detail.y - barH - 10;
     if (top < 8) top = Math.min(plotH - barH - 8, detail.y + 14);
-    bar.style.left = `${Math.round(left)}px`;
-    bar.style.top = `${Math.round(top)}px`;
+    floatBarState.left = Math.round(left);
+    floatBarState.top = Math.round(top);
+    bar.style.left = `${floatBarState.left}px`;
+    bar.style.top = `${floatBarState.top}px`;
   }
 
   function applyTheme(theme) {
@@ -1042,33 +1089,99 @@
       }
     });
 
-    // Floating drawing toolbar actions
-    $('draw-float-bar').addEventListener('mousedown', e => e.stopPropagation());
+    // Floating drawing toolbar actions & free grip dragging
+    const floatBar = $('draw-float-bar');
+    floatBar.addEventListener('mousedown', e => e.stopPropagation());
+
+    $('dfb-drag').addEventListener('mousedown', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const wrapRect = $('main-chart-wrap').getBoundingClientRect();
+      const barRect = floatBar.getBoundingClientRect();
+      floatBarState.dragging = true;
+      floatBarState.offsetX = e.clientX - barRect.left;
+      floatBarState.offsetY = e.clientY - barRect.top;
+      const cur = chart.getSelectedDrawing();
+      if (cur) floatBarState.pinnedForId = cur.id;
+      floatBarState.wrapRect = wrapRect;
+    });
+
+    window.addEventListener('mousemove', e => {
+      if (!floatBarState.dragging) return;
+      const wrapRect = $('main-chart-wrap').getBoundingClientRect();
+      const barW = floatBar.offsetWidth || 168;
+      const barH = floatBar.offsetHeight || 30;
+      const left = Math.max(4, Math.min(wrapRect.width - barW - 4, e.clientX - wrapRect.left - floatBarState.offsetX));
+      const top = Math.max(4, Math.min(wrapRect.height - barH - 4, e.clientY - wrapRect.top - floatBarState.offsetY));
+      floatBarState.left = Math.round(left);
+      floatBarState.top = Math.round(top);
+      floatBar.style.left = `${floatBarState.left}px`;
+      floatBar.style.top = `${floatBarState.top}px`;
+    });
+
+    window.addEventListener('mouseup', () => {
+      floatBarState.dragging = false;
+    });
+
+    const togglePopover = popId => {
+      const target = $(popId);
+      const willOpen = target.classList.contains('hidden');
+      closeFloatPopovers();
+      if (willOpen) target.classList.remove('hidden');
+    };
+
+    $('dfb-color-btn').addEventListener('click', () => togglePopover('dfb-pop-color'));
+    $('dfb-stroke-btn').addEventListener('click', () => togglePopover('dfb-pop-stroke'));
+    $('dfb-settings-btn').addEventListener('click', () => togglePopover('dfb-pop-settings'));
+
     document.querySelectorAll('#dfb-colors .dfb-color').forEach(btn => {
       btn.addEventListener('click', () => {
         chart.updateSelectedDrawing({ color: btn.dataset.color });
+        closeFloatPopovers();
       });
     });
-    $('dfb-width').addEventListener('click', () => {
-      const cur = chart.getSelectedDrawing();
-      if (!cur) return;
-      const w = cur.lineWidth || 1.5;
-      const next = w <= 1.1 ? 1.5 : w <= 1.8 ? 2.5 : 1.0;
-      chart.updateSelectedDrawing({ lineWidth: next });
+
+    document.querySelectorAll('#dfb-pop-stroke [data-width]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        chart.updateSelectedDrawing({ lineWidth: parseFloat(btn.dataset.width) });
+      });
     });
-    $('dfb-style').addEventListener('click', () => {
-      const cur = chart.getSelectedDrawing();
-      if (!cur) return;
-      chart.updateSelectedDrawing({ dashed: !cur.dashed });
+
+    document.querySelectorAll('#dfb-pop-stroke [data-dashed]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        chart.updateSelectedDrawing({ dashed: btn.dataset.dashed === '1' });
+      });
     });
+
+    $('dfb-p1').addEventListener('change', () => {
+      const val = parseFloat($('dfb-p1').value);
+      const cur = chart.getSelectedDrawing();
+      if (cur && Number.isFinite(val) && val > 0) {
+        cur.points[0].price = val;
+        chart.render();
+      }
+    });
+
+    $('dfb-p2').addEventListener('change', () => {
+      const val = parseFloat($('dfb-p2').value);
+      const cur = chart.getSelectedDrawing();
+      if (cur && cur.points.length >= 2 && Number.isFinite(val) && val > 0) {
+        cur.points[1].price = val;
+        chart.render();
+      }
+    });
+
     $('dfb-lock').addEventListener('click', () => {
+      closeFloatPopovers();
       const cur = chart.getSelectedDrawing();
       if (!cur) return;
       const locked = !cur.locked;
       chart.updateSelectedDrawing({ locked });
       showToast(locked ? '已锁定画线位置' : '已解锁画线，可拖拽上下移动', 'info', 1500);
     });
+
     $('dfb-delete').addEventListener('click', () => {
+      closeFloatPopovers();
       if (chart.deleteSelectedDrawing()) {
         showToast('已删除选中画线', 'info', 1400);
       }
