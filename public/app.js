@@ -140,6 +140,7 @@
     // Order UI
     side: 'buy',
     orderType: 'market',
+    qtyMode: 'ratio', // 'ratio' | 'lots' | 'amount'
     ratio: 0.5
   };
 
@@ -379,53 +380,158 @@
     refreshOrderEstimate();
   }
 
-  function computeOrderPreview() {
+  function computeOrderPreview(overrideExecPrice = null) {
     const latest = getLatestDailyBar();
     const mktPrice = latest ? latest.close : 0;
-    const execPrice = state.orderType === 'limit' ? (parseFloat($('inp-price').value) || mktPrice) : mktPrice;
+    const execPrice = overrideExecPrice != null
+      ? overrideExecPrice
+      : (state.orderType === 'limit' ? (parseFloat($('inp-price').value) || mktPrice) : mktPrice);
     const feeRate = getFeeRate(state.market, state.side);
 
     if (!latest || execPrice <= 0) {
-      return { shares: 0, amount: 0, fee: 0, borrow: 0, repay: 0, execPrice: 0, mktPrice: 0 };
+      return {
+        shares: 0, lots: 0, maxLots: 0, maxAmount: 0,
+        amount: 0, fee: 0, borrow: 0, repay: 0,
+        execPrice: 0, mktPrice: 0, exceeded: false
+      };
     }
 
     const m = getMarginMetrics(mktPrice);
+    const sellable = getSellableShares();
+    const unitBuyCost = execPrice * (1 + feeRate);
+
+    let maxLots = 0;
+    let maxAmount = 0;
     let shares = 0;
     let borrow = 0;
     let repay = 0;
+    let exceeded = false;
 
     if (state.side === 'buy') {
-      const budget = m.buyingPower * state.ratio;
-      const maxAffordable = Math.floor(budget / (execPrice * (1 + feeRate)) / 100) * 100;
-      shares = Math.max(0, maxAffordable);
-      const totalNeed = shares * execPrice * (1 + feeRate);
+      const maxBuyShares = Math.max(0, Math.floor(m.buyingPower / unitBuyCost / 100) * 100);
+      maxLots = Math.floor(maxBuyShares / 100);
+      maxAmount = Math.max(0, m.buyingPower);
+
+      if (state.qtyMode === 'lots') {
+        const rawLots = Math.floor(Number($('inp-lots')?.value) || 0);
+        if (rawLots > 0) {
+          exceeded = rawLots > maxLots;
+          shares = Math.min(rawLots, maxLots) * 100;
+        }
+      } else if (state.qtyMode === 'amount') {
+        const rawAmt = Number($('inp-amount')?.value) || 0;
+        if (rawAmt > 0) {
+          exceeded = rawAmt > m.buyingPower + 0.01;
+          const budget = Math.min(rawAmt, m.buyingPower);
+          shares = Math.max(0, Math.floor(budget / unitBuyCost / 100) * 100);
+        }
+      } else {
+        const budget = m.buyingPower * state.ratio;
+        shares = Math.max(0, Math.floor(budget / unitBuyCost / 100) * 100);
+      }
+
+      const totalNeed = shares * unitBuyCost;
       borrow = Math.max(0, totalNeed - state.cash);
     } else {
-      const sellable = getSellableShares();
-      if (state.ratio >= 0.999) {
-        shares = sellable;
+      maxLots = Math.floor(sellable / 100);
+      maxAmount = sellable * execPrice;
+
+      if (state.qtyMode === 'lots') {
+        const rawLots = Math.floor(Number($('inp-lots')?.value) || 0);
+        if (rawLots > 0) {
+          exceeded = rawLots > maxLots;
+          shares = rawLots >= maxLots && sellable > maxLots * 100
+            ? sellable
+            : Math.min(rawLots, maxLots) * 100;
+        }
+      } else if (state.qtyMode === 'amount') {
+        const rawAmt = Number($('inp-amount')?.value) || 0;
+        if (rawAmt > 0) {
+          exceeded = rawAmt > maxAmount + 0.01;
+          if (rawAmt >= maxAmount - 0.01) {
+            shares = sellable;
+          } else {
+            shares = Math.min(sellable, Math.floor(rawAmt / execPrice / 100) * 100);
+          }
+        }
       } else {
-        shares = Math.floor((sellable * state.ratio) / 100) * 100;
-        if (shares === 0 && sellable >= 100) shares = 100;
+        if (state.ratio >= 0.999) {
+          shares = sellable;
+        } else {
+          shares = Math.floor((sellable * state.ratio) / 100) * 100;
+          if (shares === 0 && sellable >= 100) shares = 100;
+        }
       }
+
       const proceeds = shares * execPrice * (1 - feeRate);
       repay = Math.min(proceeds, m.debtTotal);
     }
 
+    const lots = Math.floor(shares / 100);
     const amount = shares * execPrice;
     const fee = amount * feeRate;
-    return { shares, amount, fee, borrow, repay, execPrice, mktPrice };
+    return { shares, lots, maxLots, maxAmount, amount, fee, borrow, repay, execPrice, mktPrice, exceeded };
+  }
+
+  function renderTradeLog() {
+    const countEl = $('trade-log-count');
+    const listEl = $('trade-log-list');
+    if (!countEl || !listEl) return;
+
+    const total = state.trades.length;
+    countEl.textContent = `共 ${total} 笔`;
+
+    if (total === 0) {
+      listEl.innerHTML = '<div class="trade-log-empty">暂无成交记录，买入或卖出后将实时显示</div>';
+      return;
+    }
+
+    const rows = [...state.trades].reverse().map(t => {
+      const badgeCls = t.forced ? 'tlog-force' : (t.side === 'buy' ? 'tlog-buy' : 'tlog-sell');
+      const badgeTxt = t.forced ? '强平' : (t.side === 'buy' ? '买' : '卖');
+      const lots = Math.round((t.shares || 0) / 100);
+      const priceStr = window.KlineChart.fmtPrice(t.price);
+      let subMeta = '';
+      if (typeof t.sharesAfter === 'number') {
+        subMeta = t.sharesAfter <= 0
+          ? '已清仓'
+          : `成本 ${window.KlineChart.fmtPrice(t.costAfter ?? 0)}`;
+      } else {
+        subMeta = `手费 ${fmtMoney(t.fee || 0)}`;
+      }
+      return `
+        <div class="tlog-row">
+          <span class="tlog-badge ${badgeCls}">${badgeTxt}</span>
+          <div class="tlog-col-mid">
+            <div class="tlog-line1 num"><span class="tlog-price">${priceStr}</span> × <strong>${lots}手</strong></div>
+            <div class="tlog-line2 num">第${t.step}日 · ${subMeta}</div>
+          </div>
+          <div class="tlog-col-right num">
+            <div class="tlog-amt">${fmtMoney(t.amount)}</div>
+            <div class="tlog-shares">${t.shares}股</div>
+          </div>
+        </div>
+      `;
+    });
+
+    listEl.innerHTML = rows.join('');
   }
 
   function refreshOrderEstimate() {
-    const { shares, amount, fee, borrow, repay } = computeOrderPreview();
+    const { shares, lots, maxLots, amount, fee, borrow, repay, exceeded } = computeOrderPreview();
+    const maxHintEl = $('qty-max-hint');
+    if (maxHintEl) {
+      maxHintEl.textContent = state.side === 'buy' ? `可买 ${maxLots} 手` : `可卖 ${maxLots} 手`;
+    }
+
     let extra = '';
     if (state.side === 'buy' && borrow > 0.01) {
       extra = `（含融资 ${fmtMoney(borrow)}）`;
     } else if (state.side === 'sell' && repay > 0.01) {
       extra = `（优先还融 ${fmtMoney(repay)}）`;
     }
-    $('est-fee').textContent = `预计 ${shares} 股 · 金额 ${fmtMoney(amount)}${extra} · 手续费 ${fmtMoney(fee)}`;
+    const capNote = exceeded ? '（已按上限折算）' : '';
+    $('est-fee').textContent = `预计 ${lots} 手（${shares} 股）· 金额 ${fmtMoney(amount)}${extra} · 手续费 ${fmtMoney(fee)}${capNote}`;
 
     // Every timeframe (日/周/月/60/30/15/5分) is synchronized and tradeable immediately on start!
     const canTrade = state.active && !state.settled;
@@ -591,6 +697,7 @@
       $('setup-card').classList.add('hidden');
       $('result-card').classList.add('hidden');
       $('trade-card').classList.remove('hidden');
+      $('trade-log-card').classList.remove('hidden');
       $('empty-overlay').classList.add('hidden');
 
       // Enable period tabs & select 日K
@@ -606,6 +713,7 @@
       chart.clearDrawings();
       chart.zoomReset();
       chart.setData(state.currentBars, state.limitPct, 'day', mapTradesToCurrentPeriod(state.currentBars), state.shares > 0 ? state.costPrice : null, null);
+      renderTradeLog();
       refreshAccountUI();
       updatePlayPosUI();
       saveActiveSessionNow();
@@ -730,6 +838,8 @@
               price: latest.close,
               amount: amt,
               fee,
+              costAfter: 0,
+              sharesAfter: 0,
               forced: true
             });
           }
@@ -743,6 +853,7 @@
             null,
             state.period === 'day' ? state.revealedDates : null
           );
+          renderTradeLog();
           refreshAccountUI();
           updatePlayPosUI();
           showToast('⚠️ 维持担保比例跌破 115% 平仓线，已触发 A股两融强制平仓！', 'error', 5000);
@@ -820,12 +931,31 @@
     const ma20 = dailyInd.ma20[curBarIdx] || execPrice;
     const distMa20Pct = ma20 > 0 ? ((execPrice - ma20) / ma20) * 100 : 0;
 
+    const preview = computeOrderPreview(execPrice);
+
     if (state.side === 'buy') {
-      const m = getMarginMetrics(execPrice);
-      const budget = m.buyingPower * state.ratio;
-      const shares = Math.floor(budget / (execPrice * (1 + feeRate)) / 100) * 100;
+      const shares = preview.shares;
       if (shares < 100) {
-        showToast(state.leverage > 1 ? '可用现金与可融额度不足买入 1 手（100股）' : '可用资金不足买入 1 手（100股）', 'error');
+        if (state.qtyMode === 'lots') {
+          const rawLots = Math.floor(Number($('inp-lots')?.value) || 0);
+          if (rawLots < 1) {
+            showToast('请输入至少 1 手的买入数量', 'error');
+          } else {
+            showToast(state.leverage > 1 ? '可用现金与可融额度不足买入 1 手（100股）' : '可用资金不足买入 1 手（100股）', 'error');
+          }
+        } else if (state.qtyMode === 'amount') {
+          const rawAmt = Number($('inp-amount')?.value) || 0;
+          const min1Lot = execPrice * 100 * (1 + feeRate);
+          if (rawAmt <= 0) {
+            showToast('请输入有效的买入金额', 'error');
+          } else if (preview.maxLots < 1) {
+            showToast(state.leverage > 1 ? '可用现金与可融额度不足买入 1 手（100股）' : '可用资金不足买入 1 手（100股）', 'error');
+          } else {
+            showToast(`输入金额不足买入 1 手（100股，至少需 ${fmtMoney(min1Lot)} 元）`, 'error');
+          }
+        } else {
+          showToast(state.leverage > 1 ? '可用现金与可融额度不足买入 1 手（100股）' : '可用资金不足买入 1 手（100股）', 'error');
+        }
         return;
       }
       const amt = shares * execPrice;
@@ -865,12 +995,14 @@
         amount: amt,
         fee,
         borrowed,
+        costAfter: state.costPrice,
+        sharesAfter: state.shares,
         ma20,
         distMa20Pct
       });
 
       const borrowTip = borrowed > 0.01 ? `（含融资 ${fmtMoney(borrowed)}）` : '';
-      showToast(`买入成交：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${borrowTip} · 摊薄成本 ${window.KlineChart.fmtPrice(state.costPrice)}`, 'ok');
+      showToast(`买入成交：${Math.round(shares / 100)} 手（${shares} 股）@ ${window.KlineChart.fmtPrice(execPrice)}${borrowTip} · 摊薄成本 ${window.KlineChart.fmtPrice(state.costPrice)}`, 'ok');
     } else {
       const sellable = getSellableShares();
       if (sellable <= 0) {
@@ -881,9 +1013,18 @@
         return;
       }
 
-      let shares = state.ratio >= 0.999 ? sellable : Math.floor((sellable * state.ratio) / 100) * 100;
-      if (shares === 0 && sellable >= 100) shares = 100;
+      let shares = preview.shares;
       if (shares > sellable) shares = sellable;
+      if (shares < 100 && shares < sellable) {
+        if (state.qtyMode === 'lots') {
+          showToast('请输入至少 1 手的卖出数量', 'error');
+        } else if (state.qtyMode === 'amount') {
+          showToast(`输入金额不足卖出 1 手（100股，1手约 ${fmtMoney(execPrice * 100)} 元）`, 'error');
+        } else {
+          showToast('可卖数量不足 1 手', 'error');
+        }
+        return;
+      }
 
       const amt = shares * execPrice;
       const fee = amt * feeRate;
@@ -931,13 +1072,15 @@
         amount: amt,
         fee,
         repaid,
+        costAfter: state.shares > 0 ? state.costPrice : 0,
+        sharesAfter: state.shares,
         ma20,
         distMa20Pct
       });
 
       const repayTip = repaid > 0.01 ? `（已还融 ${fmtMoney(repaid)}）` : '';
       const costTip = state.shares > 0 ? ` · 新成本 ${window.KlineChart.fmtPrice(state.costPrice)}` : ' · 已清仓';
-      showToast(`卖出成交：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}${repayTip}${costTip}`, 'ok');
+      showToast(`卖出成交：${Math.round(shares / 100)} 手（${shares} 股）@ ${window.KlineChart.fmtPrice(execPrice)}${repayTip}${costTip}`, 'ok');
     }
 
     chart.setData(
@@ -948,6 +1091,7 @@
       state.shares > 0 ? state.costPrice : null,
       state.period === 'day' ? state.revealedDates : null
     );
+    renderTradeLog();
     refreshAccountUI();
     saveActiveSessionNow();
   }
@@ -1090,6 +1234,7 @@
 
       // Show result card & render review mini-chart
       $('trade-card').classList.add('hidden');
+      $('trade-log-card').classList.add('hidden');
       $('result-card').classList.remove('hidden');
       $('reveal-result').classList.add('hidden');
       $('btn-reveal').disabled = false;
@@ -1195,8 +1340,10 @@
     state.trades = [];
     $('result-card').classList.add('hidden');
     $('trade-card').classList.add('hidden');
+    $('trade-log-card').classList.add('hidden');
     $('setup-card').classList.remove('hidden');
     $('empty-overlay').classList.remove('hidden');
+    renderTradeLog();
     $('market-badge').textContent = '未开局';
     $('market-badge').className = 'ths-badge badge-neutral';
     $('diff-badge').textContent = '未选关';
@@ -1942,11 +2089,56 @@
     });
     $('inp-price').addEventListener('input', refreshOrderEstimate);
 
-    // Position sizing ratios
+    // Position sizing mode switcher: 按比例 / 按手数 / 按金额
+    const setQtyMode = qmode => {
+      state.qtyMode = qmode;
+      document.querySelectorAll('#qty-mode-tabs .qty-mode-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.qmode === qmode);
+      });
+      $('qty-panel-ratio').classList.toggle('hidden', qmode !== 'ratio');
+      $('qty-panel-lots').classList.toggle('hidden', qmode !== 'lots');
+      $('qty-panel-amount').classList.toggle('hidden', qmode !== 'amount');
+      refreshOrderEstimate();
+    };
+    document.querySelectorAll('#qty-mode-tabs .qty-mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => setQtyMode(btn.dataset.qmode));
+    });
+
+    // Mode 1: Position sizing ratios
     document.querySelectorAll('.ratio-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         state.ratio = parseFloat(btn.dataset.ratio) || 0.5;
         document.querySelectorAll('.ratio-btn').forEach(b => b.classList.toggle('active', b === btn));
+        refreshOrderEstimate();
+      });
+    });
+
+    // Mode 2: Sizing by lots (手数, 1手=100股)
+    $('inp-lots').addEventListener('input', refreshOrderEstimate);
+    document.querySelectorAll('#lots-quick-btns .quick-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.lots;
+        if (val === 'max') {
+          const { maxLots } = computeOrderPreview();
+          $('inp-lots').value = String(maxLots);
+        } else {
+          $('inp-lots').value = val;
+        }
+        refreshOrderEstimate();
+      });
+    });
+
+    // Mode 3: Sizing by amount (金额, 元)
+    $('inp-amount').addEventListener('input', refreshOrderEstimate);
+    document.querySelectorAll('#amt-quick-btns .quick-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.amt;
+        if (val === 'max') {
+          const { maxAmount } = computeOrderPreview();
+          $('inp-amount').value = String(Math.floor(maxAmount * 100) / 100);
+        } else {
+          $('inp-amount').value = val;
+        }
         refreshOrderEstimate();
       });
     });
@@ -2149,6 +2341,7 @@
       $('setup-card').classList.add('hidden');
       $('result-card').classList.add('hidden');
       $('trade-card').classList.remove('hidden');
+      $('trade-log-card').classList.remove('hidden');
       $('empty-overlay').classList.add('hidden');
 
       document.querySelectorAll('.period-tab').forEach(tab => {
@@ -2170,6 +2363,7 @@
       if (Array.isArray(cs.drawings) && cs.drawings.length) {
         chart.importDrawings(cs.drawings);
       }
+      renderTradeLog();
       refreshAccountUI();
       updatePlayPosUI();
       showToast('已自动恢复上次未结束关卡、持仓盈亏与画线进度', 'ok', 2800);

@@ -1105,7 +1105,89 @@ html, body {
 .ratio-block {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+}
+
+.qty-mode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.qty-mode-tabs {
+  display: inline-flex;
+  gap: 2px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  padding: 2px;
+  border-radius: 2px;
+}
+
+.qty-mode-btn {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  background: transparent;
+  color: var(--text-dim);
+  border: none;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.qty-mode-btn:hover {
+  color: var(--text-main);
+}
+
+.qty-mode-btn.active {
+  background: #2f333a;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+[data-theme="light"] .qty-mode-btn.active {
+  background: var(--ths-blue-tag);
+  color: #ffffff;
+}
+
+.qty-max-hint {
+  font-size: 11px;
+  color: var(--ths-cyan);
+  white-space: nowrap;
+}
+
+.qty-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qty-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qty-inp {
+  flex: 1;
+  height: 27px;
+  padding: 0 8px;
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  font-size: 12px;
+  outline: none;
+}
+
+.qty-inp:focus {
+  border-color: var(--ths-blue);
+}
+
+.qty-unit {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .ratio-btns {
@@ -1114,7 +1196,8 @@ html, body {
   gap: 4px;
 }
 
-.ratio-btn {
+.ratio-btn,
+.quick-btn {
   height: 25px;
   background: var(--bg-btn);
   color: var(--text-dim);
@@ -1125,9 +1208,117 @@ html, body {
   cursor: pointer;
 }
 
-.ratio-btn:hover {
+.ratio-btn:hover,
+.quick-btn:hover {
   color: var(--text-main);
   border-color: var(--border-strong);
+}
+
+/* 实时操作记录卡片（位于委托下单下方、账户资金上方，自动填满剩余高度） */
+.trade-log-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 130px;
+  min-height: 115px;
+  overflow: hidden;
+}
+
+.trade-log-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 8px;
+  background: var(--bg-canvas);
+}
+
+.trade-log-body::-webkit-scrollbar {
+  width: 4px;
+}
+.trade-log-body::-webkit-scrollbar-thumb {
+  background: #333539;
+  border-radius: 2px;
+}
+
+.trade-log-empty {
+  padding: 20px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.tlog-row {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 2px;
+  border-bottom: 1px dashed var(--border);
+  font-size: 11.5px;
+}
+
+.tlog-row:last-child {
+  border-bottom: none;
+}
+
+.tlog-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  border-radius: 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.tlog-buy { background: var(--ths-buy); }
+.tlog-sell { background: var(--ths-sell); }
+.tlog-force { background: #a66c00; }
+
+.tlog-col-mid {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tlog-line1 {
+  color: var(--text-main);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tlog-price {
+  color: var(--text-main);
+}
+
+.tlog-line2 {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tlog-col-right {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  white-space: nowrap;
+}
+
+.tlog-amt {
+  font-size: 11.5px;
+  color: var(--ths-cyan);
+  font-weight: 600;
+}
+
+.tlog-shares {
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
 .ratio-btn.active {

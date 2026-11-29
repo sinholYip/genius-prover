@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>天才证明器 · 同花顺操盘终端</title>
-  <link rel="stylesheet" href="/styles.css?v=10" />
+  <link rel="stylesheet" href="/styles.css?v=14" />
 </head>
 <body>
   <!-- 同花顺风格顶部行情终端栏（无反馈功能） -->
@@ -332,22 +332,74 @@
           </div>
 
           <div class="ratio-block">
-            <div class="row-label">仓位比例</div>
-            <div class="ratio-btns" id="ratio-btns">
-              <button type="button" class="ratio-btn" data-ratio="0.2">1/5</button>
-              <button type="button" class="ratio-btn" data-ratio="0.25">1/4</button>
-              <button type="button" class="ratio-btn" data-ratio="0.333333">1/3</button>
-              <button type="button" class="ratio-btn active" data-ratio="0.5">1/2</button>
-              <button type="button" class="ratio-btn" data-ratio="1">全仓</button>
+            <div class="qty-mode-head">
+              <div class="qty-mode-tabs" id="qty-mode-tabs">
+                <button type="button" class="qty-mode-btn active" data-qmode="ratio">按比例</button>
+                <button type="button" class="qty-mode-btn" data-qmode="lots">按手数</button>
+                <button type="button" class="qty-mode-btn" data-qmode="amount">按金额</button>
+              </div>
+              <span class="qty-max-hint num" id="qty-max-hint">可买 0 手</span>
+            </div>
+
+            <!-- 模式1：按比例 -->
+            <div id="qty-panel-ratio" class="qty-panel">
+              <div class="ratio-btns" id="ratio-btns">
+                <button type="button" class="ratio-btn" data-ratio="0.2">1/5</button>
+                <button type="button" class="ratio-btn" data-ratio="0.25">1/4</button>
+                <button type="button" class="ratio-btn" data-ratio="0.333333">1/3</button>
+                <button type="button" class="ratio-btn active" data-ratio="0.5">1/2</button>
+                <button type="button" class="ratio-btn" data-ratio="1">全仓</button>
+              </div>
+            </div>
+
+            <!-- 模式2：按手数（1手=100股） -->
+            <div id="qty-panel-lots" class="qty-panel hidden">
+              <div class="qty-input-row">
+                <input type="number" id="inp-lots" class="qty-inp num" min="1" step="1" value="10" placeholder="输入手数 (1手=100股)" />
+                <span class="qty-unit">手 (×100股)</span>
+              </div>
+              <div class="ratio-btns" id="lots-quick-btns">
+                <button type="button" class="quick-btn" data-lots="1">1手</button>
+                <button type="button" class="quick-btn" data-lots="5">5手</button>
+                <button type="button" class="quick-btn" data-lots="10">10手</button>
+                <button type="button" class="quick-btn" data-lots="50">50手</button>
+                <button type="button" class="quick-btn" data-lots="max">最大</button>
+              </div>
+            </div>
+
+            <!-- 模式3：按金额（元） -->
+            <div id="qty-panel-amount" class="qty-panel hidden">
+              <div class="qty-input-row">
+                <input type="number" id="inp-amount" class="qty-inp num" min="100" step="1000" value="100000" placeholder="输入买卖金额 (元)" />
+                <span class="qty-unit">元</span>
+              </div>
+              <div class="ratio-btns" id="amt-quick-btns">
+                <button type="button" class="quick-btn" data-amt="10000">1万</button>
+                <button type="button" class="quick-btn" data-amt="50000">5万</button>
+                <button type="button" class="quick-btn" data-amt="100000">10万</button>
+                <button type="button" class="quick-btn" data-amt="200000">20万</button>
+                <button type="button" class="quick-btn" data-amt="max">全部</button>
+              </div>
             </div>
           </div>
 
-          <div class="est-fee num" id="est-fee">预计 0 股 · 金额 0.00 · 手续费 0.00</div>
+          <div class="est-fee num" id="est-fee">预计 0 手（0 股）· 金额 0.00 · 手续费 0.00</div>
 
           <div class="trade-actions">
             <button type="button" id="btn-submit" class="btn-submit btn-buy-exec" disabled>确认买入</button>
             <button type="button" id="btn-settle" class="btn-settle">结算本关</button>
           </div>
+        </div>
+      </section>
+
+      <!-- 2b. 本关实时操作记录卡片（进行中展示在委托下单下方） -->
+      <section class="ths-card trade-log-card hidden" id="trade-log-card">
+        <div class="card-header">
+          <span class="card-title">操作记录</span>
+          <span class="card-tag num" id="trade-log-count">共 0 笔</span>
+        </div>
+        <div class="trade-log-body" id="trade-log-list">
+          <div class="trade-log-empty">暂无成交记录，买入或卖出后将实时显示</div>
         </div>
       </section>
 
@@ -548,8 +600,8 @@
     <button type="button" id="m-btn-sell" class="m-btn m-sell" disabled>卖出</button>
   </div>
 
-  <script src="/indicators.js?v=13"></script>
-  <script src="/chart.js?v=13"></script>
-  <script src="/app.js?v=13"></script>
+  <script src="/indicators.js?v=14"></script>
+  <script src="/chart.js?v=14"></script>
+  <script src="/app.js?v=14"></script>
 </body>
 </html>
