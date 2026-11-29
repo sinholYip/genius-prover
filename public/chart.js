@@ -11,30 +11,28 @@ window.KlineChart = (function () {
     const down = isColorblind ? (isLight ? '#d97706' : '#e68a2e') : (isLight ? '#13a14b' : '#1cc25d');
     return {
       isLight,
-      bg: isLight ? '#ffffff' : '#121315',
-      grid: isLight ? '#ebedf0' : '#212225',
-      axisLine: isLight ? '#d0d2d6' : '#2c2d30',
-      axisText: isLight ? '#666870' : '#8a8c92',
+      bg: isLight ? '#ffffff' : '#151515',
+      grid: isLight ? '#ebedf0' : '#232323',
+      axisLine: isLight ? '#d0d2d6' : '#2b2b2b',
+      axisText: isLight ? '#666870' : '#969696',
       axisUp: isLight ? '#c53030' : '#b84242',
       axisDown: isLight ? '#15803d' : '#249956',
-      crosshair: isLight ? '#7a808c' : '#6c6f75',
+      crosshair: isLight ? '#7a808c' : '#6e6e6e',
       crossTagBg: '#1f70c6',
       crossTagText: '#ffffff',
-      tooltipBg: isLight ? 'rgba(255,255,255,0.95)' : 'rgba(26,27,30,0.92)',
-      tooltipBorder: isLight ? '#c8cad0' : '#35373c',
+      tooltipBg: isLight ? 'rgba(255,255,255,0.95)' : 'rgba(26,26,26,0.92)',
+      tooltipBorder: isLight ? '#c8cad0' : '#363636',
       cyan: isLight ? '#0b7bb5' : '#3ca8dc',
       up,
       down,
-      flat: isLight ? '#4c4e56' : '#b8bac0',
-      ma5: isLight ? '#222222' : '#d4d4d4',
+      flat: isLight ? '#4c4e56' : '#b8b8b8',
+      ma5: isLight ? '#222222' : '#d8d8d8',
       ma10: isLight ? '#b88212' : '#d9a726',
       ma20: isLight ? '#b53bc9' : '#c458d6',
       ma60: isLight ? '#13a14b' : '#24b562',
       boll: '#a88424',
-      gapUp: 'rgba(60, 168, 220, 0.13)',
-      gapUpBorder: 'rgba(60, 168, 220, 0.38)',
-      gapDown: 'rgba(223, 130, 60, 0.13)',
-      gapDownBorder: 'rgba(223, 130, 60, 0.38)',
+      gapFill: isLight ? 'rgba(130, 130, 130, 0.16)' : 'rgba(155, 155, 155, 0.16)',
+      gapText: isLight ? '#666666' : '#9e9e9e',
       limitUp: '#e5b83b',
       limitDown: '#a864e8',
       costLine: '#d9a726',
@@ -857,19 +855,26 @@ window.KlineChart = (function () {
       ctx.rect(0, 0, plotW, ch - MAIN_PAD_BOT);
       ctx.clip();
 
-      // 1. Gaps
+      // 1. Gaps (Exact Tonghuashun unfilled matte-grey band + price range label underneath)
       if (this.opts.gap) {
+        ctx.font = '10.5px Consolas, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
         for (const g of this.ind.gaps) {
           if (g.endIdx < start || g.startIdx >= end) continue;
-          const x1 = px(Math.max(start, g.startIdx)) - stepX * 0.4;
-          const x2 = g.endIdx >= end - 1 ? plotW : px(g.endIdx) + stepX * 0.4;
+          const x1 = Math.max(0, px(Math.max(start, g.startIdx)));
+          const x2 = plotW;
           const yTop = py(g.top);
           const yBot = py(g.bottom);
-          ctx.fillStyle = g.type === 'up' ? C.gapUp : C.gapDown;
-          ctx.fillRect(x1, yTop, Math.max(2, x2 - x1), Math.max(1, yBot - yTop));
-          ctx.strokeStyle = g.type === 'up' ? C.gapUpBorder : C.gapDownBorder;
-          ctx.lineWidth = 0.8;
-          ctx.strokeRect(x1, yTop, Math.max(2, x2 - x1), Math.max(1, yBot - yTop));
+          const hBand = Math.max(2, yBot - yTop);
+          ctx.fillStyle = C.gapFill;
+          ctx.fillRect(x1, yTop, Math.max(2, x2 - x1), hBand);
+
+          // Price range text right under the left start edge (e.g. 0.639-0.641)
+          if (yBot + 14 < ch - MAIN_PAD_BOT) {
+            ctx.fillStyle = C.gapText;
+            ctx.fillText(`${fmtPrice(g.bottom)}-${fmtPrice(g.top)}`, x1, yBot + 3);
+          }
         }
       }
 

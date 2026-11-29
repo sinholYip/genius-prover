@@ -152,27 +152,37 @@ window.Indicators = (function () {
     const obv = calcOBV(bars);
     const vr = calcVR(bars, 26);
 
-    // Gaps (up / down, track fill index)
+    // Gaps (up / down — track unfilled & partial narrowing just like Tonghuashun)
     const gaps = [];
     for (let i = 1; i < len; i++) {
-      if (bars[i].low > bars[i - 1].high * 1.001) {
-        let endIdx = len - 1;
+      if (bars[i].low > bars[i - 1].high * 1.0005) {
+        let top = bars[i].low;
+        const bottom = bars[i - 1].high;
+        let filled = false;
         for (let k = i + 1; k < len; k++) {
-          if (bars[k].low <= bars[i - 1].high) {
-            endIdx = k;
+          if (bars[k].low <= bottom) {
+            filled = true;
             break;
           }
+          if (bars[k].low < top) top = bars[k].low;
         }
-        gaps.push({ type: 'up', startIdx: i, endIdx, top: bars[i].low, bottom: bars[i - 1].high });
-      } else if (bars[i].high < bars[i - 1].low * 0.999) {
-        let endIdx = len - 1;
+        if (!filled && top > bottom) {
+          gaps.push({ type: 'up', startIdx: i, endIdx: len - 1, top, bottom, filled: false });
+        }
+      } else if (bars[i].high < bars[i - 1].low * 0.9995) {
+        const top = bars[i - 1].low;
+        let bottom = bars[i].high;
+        let filled = false;
         for (let k = i + 1; k < len; k++) {
-          if (bars[k].high >= bars[i - 1].low) {
-            endIdx = k;
+          if (bars[k].high >= top) {
+            filled = true;
             break;
           }
+          if (bars[k].high > bottom) bottom = bars[k].high;
         }
-        gaps.push({ type: 'down', startIdx: i, endIdx, top: bars[i - 1].low, bottom: bars[i].high });
+        if (!filled && top > bottom) {
+          gaps.push({ type: 'down', startIdx: i, endIdx: len - 1, top, bottom, filled: false });
+        }
       }
     }
 
