@@ -236,8 +236,13 @@ async function handleApi(req, res, urlObj) {
     const mode = ['random', 'trend', 'range', 'trap', 'sellwave', 'pattern'].includes(body.mode) ? body.mode : 'random';
     const difficulty = ['full', 'basic', 'off'].includes(body.difficulty) ? body.difficulty : 'full';
     const initialCash = Math.max(10000, Number(body.initialCash) || 500000);
+    const prevSession = body.prevLevelId ? SESSIONS.get(body.prevLevelId) : null;
+    const excludeCode = prevSession?.stock?.code || null;
 
-    const level = await createLevelData({ market, duration, fq, mode });
+    let level = await createLevelData({ market, duration, fq, mode });
+    if (excludeCode && level.stock.code === excludeCode) {
+      level = await createLevelData({ market, duration, fq, mode });
+    }
     const levelId = crypto.randomBytes(8).toString('hex');
 
     const session = {
@@ -334,20 +339,26 @@ async function handleApi(req, res, urlObj) {
 
     const body = await readBody(req);
     const step = Math.max(0, Math.min(session.durationBars, parseInt(body.step || '0', 10) || 0));
+    const sub5 = Math.max(1, Math.min(SUB5_PER_DAY, parseInt(body.sub5 || String(SUB5_PER_DAY), 10) || SUB5_PER_DAY));
     const endIdx = Math.min(session.allBars.length - 1, session.startIdx + step);
-    const playedSlice = session.allBars.slice(session.startIdx, endIdx + 1);
+    const playedSlice = buildSyncedDailyBars(session.allBars, endIdx, sub5, session.id, session.intraday5mCache)
+      .slice(session.startIdx);
     const shape = classifyMarketShape(playedSlice);
 
     // Return review trajectory: from startIdx - 15 up to endIdx + 35 (future unseen bars!)
     const reviewStart = Math.max(0, session.startIdx - 15);
     const reviewEnd = Math.min(session.allBars.length, endIdx + 36);
-    const reviewBars = session.allBars.slice(reviewStart, reviewEnd);
+    const reviewBars = session.allBars.slice(reviewStart, reviewEnd).map(b => ({ ...b }));
+    const settleOffset = endIdx - reviewStart;
+    if (sub5 < SUB5_PER_DAY && playedSlice.length && reviewBars[settleOffset]) {
+      reviewBars[settleOffset].close = playedSlice[playedSlice.length - 1].close;
+    }
 
     return sendJson(res, 200, {
       shape,
       reviewBars: stripDates(reviewBars),
       reviewPlayStartOffset: session.startIdx - reviewStart,
-      reviewSettleOffset: endIdx - reviewStart,
+      reviewSettleOffset: settleOffset,
       futureBarCount: Math.max(0, reviewEnd - 1 - endIdx)
     });
   }

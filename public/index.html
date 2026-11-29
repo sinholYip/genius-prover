@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>天才证明器 · 同花顺操盘终端</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
 </head>
 <body>
   <!-- 同花顺风格顶部行情终端栏（无反馈功能） -->
@@ -373,8 +373,9 @@
             <div id="reveal-result" class="reveal-result hidden"></div>
             <div class="result-actions">
               <button type="button" id="btn-reveal" class="btn-reveal">揭晓真实名称</button>
-              <button type="button" id="btn-again" class="btn-primary btn-ths-red">再来一关</button>
+              <button type="button" id="btn-to-setup" class="tool-btn" style="height:31px;border-color:var(--border-strong);">修改设置</button>
             </div>
+            <button type="button" id="btn-again" class="btn-primary btn-ths-red" style="margin-top:6px;">下一关 ▶</button>
           </div>
         </div>
       </section>
@@ -522,8 +523,8 @@
     <button type="button" id="m-btn-sell" class="m-btn m-sell" disabled>卖出</button>
   </div>
 
-  <script src="/indicators.js"></script>
-  <script src="/chart.js"></script>
-  <script src="/app.js"></script>
+  <script src="/indicators.js?v=4"></script>
+  <script src="/chart.js?v=4"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>

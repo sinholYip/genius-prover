@@ -145,6 +145,8 @@ window.KlineChart = (function () {
 
       if (periodChanged || prevLen === 0) {
         this.rightOffset = 0;
+        this.rangeStats = null;
+        this.shiftRuler = null;
       } else if (this.rightOffset > 0) {
         this.rightOffset = Math.min(this.rightOffset, Math.max(0, this.bars.length - 10));
       }
@@ -1873,7 +1875,7 @@ window.KlineChart = (function () {
     canvas.height = Math.floor(h * dpr);
 
     const ctx = canvas.getContext('2d');
-    const C = getThemeColors(false);
+    const C = getThemeColors({});
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.fillStyle = C.bg;
@@ -1971,7 +1973,7 @@ window.KlineChart = (function () {
     canvas.height = Math.floor(h * dpr);
 
     const ctx = canvas.getContext('2d');
-    const C = getThemeColors(false);
+    const C = getThemeColors({});
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.fillStyle = C.bg;

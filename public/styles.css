@@ -85,6 +85,16 @@
   padding: 0;
 }
 
+button {
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1;
+  vertical-align: middle;
+}
+
 html, body {
   height: 100%;
   background: var(--bg-app);

@@ -238,8 +238,8 @@
     const { shares, amount, fee } = computeOrderPreview();
     $('est-fee').textContent = `预计 ${shares} 股 · 金额 ${fmtMoney(amount)} · 手续费 ${fmtMoney(fee)}`;
 
-    // Every timeframe (日/周/月/60/30/15/5分) is synchronized and tradeable!
-    const canTrade = state.active && !state.settled && state.step >= 1;
+    // Every timeframe (日/周/月/60/30/15/5分) is synchronized and tradeable immediately on start!
+    const canTrade = state.active && !state.settled;
     const atEnd = state.step >= state.totalSteps && state.sub5 >= SUB5_PER_DAY;
     const submitBtn = $('btn-submit');
     submitBtn.disabled = !canTrade;
@@ -258,6 +258,7 @@
   function updatePlayPosUI() {
     if (!state.active) {
       $('kline-pos').textContent = '第 0 / 0 日 · 15:00';
+      refreshOrderEstimate();
       return;
     }
 
@@ -267,9 +268,14 @@
 
   // ---------- API & Level Lifecycle ----------
   async function startLevel() {
-    const btn = $('btn-start');
-    btn.disabled = true;
-    btn.textContent = '正在抽取行情切片…';
+    const startBtn = $('btn-start');
+    const againBtn = $('btn-again');
+    startBtn.disabled = true;
+    startBtn.textContent = '正在抽取行情切片…';
+    if (againBtn) {
+      againBtn.disabled = true;
+      againBtn.textContent = '正在切换下一关…';
+    }
 
     const market = $('sel-market').value;
     const initialCash = Math.max(10000, parseFloat($('inp-cash').value) || 500000);
@@ -277,12 +283,13 @@
     const fq = $('sel-fq').value;
     const mode = $('sel-mode').value;
     const difficulty = $('sel-difficulty').value;
+    const prevLevelId = state.levelId;
 
     try {
       const resp = await fetch('/api/level/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ market, initialCash, duration, fq, mode, difficulty })
+        body: JSON.stringify({ market, initialCash, duration, fq, mode, difficulty, prevLevelId })
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || '开局失败');
@@ -301,7 +308,7 @@
       state.step = 0;
       state.sub5 = data.sub5 || SUB5_PER_DAY;
       state.clock = data.clock || '15:00';
-      state.totalSteps = data.totalSteps;
+      state.totalSteps = Math.max(1, data.totalSteps || 120);
       state.period = 'day';
       state.dailyBars = data.dailyBars || data.bars;
       state.currentBars = data.bars;
@@ -362,7 +369,7 @@
           );
         }
       } else {
-        showToast('开局成功！点击「下一根 ▶」或按空格推进第 1 根K线后即可下单', 'info', 3000);
+        showToast('开局成功！可立即下单或点击「下一根 ▶」/ 空格推进 K 线', 'info', 2600);
       }
 
       // Top bar badges & cards
@@ -395,8 +402,12 @@
     } catch (err) {
       showToast('开局失败：' + err.message, 'error', 3500);
     } finally {
-      btn.disabled = false;
-      btn.textContent = '开始本关';
+      startBtn.disabled = false;
+      startBtn.textContent = '开始本关';
+      if (againBtn) {
+        againBtn.disabled = false;
+        againBtn.textContent = '下一关 ▶';
+      }
     }
   }
 
@@ -487,7 +498,7 @@
 
   // ---------- Trading Execution ----------
   function executeOrder() {
-    if (!state.active || state.settled || state.step < 1) return;
+    if (!state.active || state.settled) return;
 
     const latest = getLatestDailyBar();
     if (!latest) return;
@@ -615,7 +626,7 @@
       const resp = await fetch(`/api/level/${state.levelId}/settle`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ step: state.step })
+        body: JSON.stringify({ step: state.step, sub5: state.sub5 })
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || '结算失败');
@@ -781,18 +792,23 @@
       $('btn-reveal').disabled = true;
       $('btn-reveal').textContent = '已揭晓';
 
-      // Unlock dates on main chart
+      // Unlock real dates on main chart for ANY active period (day/week/month/intraday)
       state.revealedDates = data.dates || null;
-      if (state.period === 'day') {
-        chart.setData(
-          state.currentBars,
-          state.limitPct,
-          state.period,
-          mapTradesToCurrentPeriod(state.currentBars),
-          state.shares > 0 ? state.costPrice : null,
-          state.revealedDates
-        );
+      try {
+        const snap = await fetchPeriodSnapshot(state.period, state.step, state.sub5);
+        state.currentBars = snap.bars;
+        if (snap.dailyBars) state.dailyBars = snap.dailyBars;
+      } catch {
+        // fallback to existing bars
       }
+      chart.setData(
+        state.currentBars,
+        state.limitPct,
+        state.period,
+        mapTradesToCurrentPeriod(state.currentBars),
+        state.shares > 0 ? state.costPrice : null,
+        state.period === 'day' ? state.revealedDates : null
+      );
     } catch (err) {
       showToast('揭晓失败：' + err.message, 'error');
     }
@@ -802,14 +818,26 @@
     state.active = false;
     state.settled = false;
     state.levelId = null;
+    state.dailyBars = [];
+    state.currentBars = [];
     state.revealedDates = null;
+    state.shares = 0;
+    state.lockedShares = 0;
+    state.costPrice = 0;
+    state.trades = [];
     $('result-card').classList.add('hidden');
     $('trade-card').classList.add('hidden');
     $('setup-card').classList.remove('hidden');
+    $('empty-overlay').classList.remove('hidden');
     $('market-badge').textContent = '未开局';
     $('market-badge').className = 'ths-badge badge-neutral';
     $('diff-badge').textContent = '未选关';
+    $('chart-info').textContent = '请在右侧「开局设置」中点击「开始本关」进入盲测训练';
+    $('ma-legend').textContent = '';
     document.querySelectorAll('.period-tab').forEach(tab => (tab.disabled = true));
+    chart.clearDrawings();
+    chart.setData([], null, 'day', [], null, null);
+    refreshAccountUI();
     updatePlayPosUI();
   }
 
@@ -1090,13 +1118,14 @@
       applyTheme(cur === 'dark' ? 'light' : 'dark');
     });
 
-    // Start / Next / Settle / Reveal / Again
+    // Start / Next / Settle / Reveal / Next Level / Back to Setup
     $('btn-start').addEventListener('click', startLevel);
     $('btn-next').addEventListener('click', nextBar);
     $('btn-submit').addEventListener('click', executeOrder);
     $('btn-settle').addEventListener('click', settleLevel);
     $('btn-reveal').addEventListener('click', revealStock);
-    $('btn-again').addEventListener('click', resetToSetup);
+    $('btn-again').addEventListener('click', startLevel);
+    $('btn-to-setup').addEventListener('click', resetToSetup);
 
     // Period tabs
     document.querySelectorAll('.period-tab').forEach(tab => {
