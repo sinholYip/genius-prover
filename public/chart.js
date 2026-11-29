@@ -1322,14 +1322,17 @@ window.KlineChart = (function () {
         ctx.textBaseline = 'middle';
         ctx.fillText(lbl, bx + tw / 2, ch - MAIN_PAD_BOT + 10);
 
-        // Tonghuashun top-right OHLC info card (always pinned to top-right unless cursor enters its bounds)
+        // Tonghuashun top-right OHLC info card (roomy 12px typography & generous spacing matching Tonghuashun)
         if (hb && this.opts.tooltipMode !== 'hide') {
-          const boxW = 140;
-          const boxH = 174;
-          const rightX = plotW - boxW - 4;
-          const topY = 4;
+          const boxW = 172;
+          const rowH = 18.5;
+          const padX = 10;
+          const padY = 9;
+          const boxH = Math.round(padY * 2 + 12 * rowH + 4);
+          const rightX = plotW - boxW - 6;
+          const topY = 6;
           const cursorInTopRight = this.mouse.canvas === 'main' && this.mouse.x >= rightX - 10 && this.mouse.y <= topY + boxH + 10;
-          const boxX = cursorInTopRight ? 6 : rightX;
+          const boxX = cursorInTopRight ? 8 : rightX;
           const boxY = topY;
 
           ctx.fillStyle = C.tooltipBg;
@@ -1361,7 +1364,7 @@ window.KlineChart = (function () {
           }
 
           const rows = [
-            [headLeft, headRight, C.axisText, true],
+            [headLeft, headRight, C.flat, true],
             ['数值', fmtPrice(cursorPrice), colorVsPrev(cursorPrice)],
             ['开盘', fmtPrice(hb.open), colorVsPrev(hb.open)],
             ['收盘', fmtPrice(hb.close), colorVsPrev(hb.close)],
@@ -1375,16 +1378,30 @@ window.KlineChart = (function () {
             ['至今涨幅', `${sincePct >= 0 ? '+' : ''}${sincePct.toFixed(2)}%`, sinceCol]
           ];
 
-          ctx.font = '10.5px Consolas, Microsoft YaHei, monospace';
           ctx.textBaseline = 'middle';
           rows.forEach(([k, v, vc, isHeader], rIdx) => {
-            const ry = boxY + 11 + rIdx * 13.8;
+            const extraGap = rIdx > 0 ? 4 : 0;
+            const ry = boxY + padY + rowH * 0.5 + rIdx * rowH + extraGap;
+            ctx.font = isHeader
+              ? '12px Consolas, "Microsoft YaHei", monospace'
+              : '12px "Microsoft YaHei", Consolas, sans-serif';
             ctx.fillStyle = isHeader ? C.flat : C.axisText;
             ctx.textAlign = 'left';
-            ctx.fillText(k, boxX + 6, ry);
+            ctx.fillText(k, boxX + padX, ry);
+
+            ctx.font = '12px Consolas, "Microsoft YaHei", monospace';
             ctx.fillStyle = vc;
             ctx.textAlign = 'right';
-            ctx.fillText(v, boxX + boxW - 6, ry);
+            ctx.fillText(v, boxX + boxW - padX, ry);
+
+            if (isHeader) {
+              const sepY = Math.floor(boxY + padY + rowH + 2) + 0.5;
+              ctx.strokeStyle = C.grid;
+              ctx.beginPath();
+              ctx.moveTo(boxX + padX, sepY);
+              ctx.lineTo(boxX + boxW - padX, sepY);
+              ctx.stroke();
+            }
           });
         }
       }

@@ -169,7 +169,7 @@
       maParts.push(`<span style="color:${isLight ? '#13a14b' : '#24b562'}">MA60:${window.KlineChart.fmtPrice(ind.ma60[barIdx])}</span>`);
     }
 
-    const maHtml = maParts.length ? `  均线  ${maParts.join('  ')}` : '';
+    const maHtml = maParts.length ? `<span>均线</span>${maParts.join('')}` : '';
     $('chart-info').innerHTML = `<strong>${pName}</strong>${maHtml}`;
     $('ma-legend').textContent = state.fq === 'hfq' ? '后复权' : '前复权';
   }
