@@ -2199,12 +2199,12 @@
     $('btn-draw-tline').addEventListener('click', () => {
       const m = chart.setDrawMode('tline');
       syncDrawButtons(m);
-      if (m) showToast('趋势线：依次点击起点与终点（跨周期同步）', 'info', 2200);
+      if (m) showToast('趋势线：依次点击起点与终点，按住 Shift 自动水平对齐', 'info', 2400);
     });
     $('btn-draw-ray').addEventListener('click', () => {
       const m = chart.setDrawMode('ray');
       syncDrawButtons(m);
-      if (m) showToast('射线：依次点击起点与方向点，向右无限延伸（跨周期同步）', 'info', 2400);
+      if (m) showToast('射线：依次点击起点与方向点无限延伸，按住 Shift 自动水平对齐', 'info', 2600);
     });
     $('btn-draw-measure').addEventListener('click', () => {
       const m = chart.setDrawMode('measure');

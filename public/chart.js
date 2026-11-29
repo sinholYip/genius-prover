@@ -141,6 +141,7 @@ window.KlineChart = (function () {
       this.magnetEnabled = true;
       this.snapPreview = null; // { x, y, label }
       this.dragDrawing = null;
+      this.shiftPressed = false;
       this._drawIdSeq = 1;
 
       // Cached main plot metrics
@@ -440,6 +441,26 @@ window.KlineChart = (function () {
       };
     }
 
+    _isHorizontalLockTool(type) {
+      return type === 'tline' || type === 'ray';
+    }
+
+    _resolveDrawPoint(x, y, anchorPt = null, shiftAlign = false) {
+      if (shiftAlign && anchorPt) {
+        const t = this._xToT(x);
+        const price = anchorPt.price;
+        return {
+          t,
+          price,
+          x: this._tToX(t),
+          y: this._priceToY(price),
+          snapped: true,
+          snapLabel: `水平 ${fmtPrice(price)}`
+        };
+      }
+      return this._snapPoint(x, y);
+    }
+
     // ---------- Hit Testing & Floating Toolbar Placement ----------
     _distToSegment(px, py, x1, y1, x2, y2) {
       const dx = x2 - x1;
@@ -600,8 +621,31 @@ window.KlineChart = (function () {
     }
 
     _bindEvents() {
+      const syncShiftVisual = () => {
+        if (!this.bars.length) return;
+        if (this.dragDrawing && this.dragDrawing.part === 'handle') {
+          const dd = this.dragDrawing;
+          const d = dd.drawing;
+          if (this._isHorizontalLockTool(d.type) && d.points.length >= 2) {
+            const anchorPt = d.points[dd.handleIdx === 0 ? 1 : 0];
+            const snap = this._resolveDrawPoint(dd.lastX, dd.lastY, anchorPt, this.shiftPressed);
+            d.points[dd.handleIdx] = { t: snap.t, price: snap.price };
+            this.snapPreview = snap.snapped ? { x: snap.x, y: snap.y, label: snap.snapLabel } : null;
+            this.render();
+            this._emitSelection();
+          }
+          return;
+        }
+        if (this._isHorizontalLockTool(this.drawMode) && this.pendingPoints.length > 0 && this.mouse.inside && this.mouse.canvas === 'main') {
+          const snap = this._resolveDrawPoint(this.mouse.x, this.mouse.y, this.pendingPoints[0], this.shiftPressed);
+          this.snapPreview = snap.snapped ? { x: snap.x, y: snap.y, label: snap.snapLabel } : null;
+          this.render();
+        }
+      };
+
       const handleMove = (canvasName, e) => {
         if (!this.bars.length) return;
+        this.shiftPressed = !!e.shiftKey;
         const canvas = canvasName === 'main' ? this.mainCanvas : this.subCanvas;
         const rect = canvas.getBoundingClientRect();
         const x = e.clientX - rect.left;
@@ -611,13 +655,17 @@ window.KlineChart = (function () {
         if (this.dragDrawing && canvasName === 'main') {
           const dd = this.dragDrawing;
           const d = dd.drawing;
+          dd.lastX = x;
+          dd.lastY = y;
 
           if (d.type === 'hline') {
             const snap = this._snapPoint(x, y);
             d.points[0].price = snap.price;
             this.snapPreview = snap.snapped ? { x: snap.x, y: snap.y, label: snap.snapLabel } : null;
           } else if (dd.part === 'handle') {
-            const snap = this._snapPoint(x, y);
+            const canShiftLock = this._isHorizontalLockTool(d.type) && d.points.length >= 2;
+            const anchorPt = canShiftLock ? d.points[dd.handleIdx === 0 ? 1 : 0] : null;
+            const snap = this._resolveDrawPoint(x, y, anchorPt, canShiftLock && this.shiftPressed);
             d.points[dd.handleIdx] = { t: snap.t, price: snap.price };
             this.snapPreview = snap.snapped ? { x: snap.x, y: snap.y, label: snap.snapLabel } : null;
           } else {
@@ -686,7 +734,9 @@ window.KlineChart = (function () {
         // 3. Snap preview while drawing + cursor affordance over existing drawings
         if (canvasName === 'main' && this.mouse.inside) {
           if (this.drawMode) {
-            const snap = this._snapPoint(x, y);
+            const isLineTool = this._isHorizontalLockTool(this.drawMode);
+            const anchorPt = isLineTool && this.pendingPoints.length > 0 ? this.pendingPoints[0] : null;
+            const snap = this._resolveDrawPoint(x, y, anchorPt, isLineTool && this.shiftPressed);
             this.snapPreview = snap.snapped ? { x: snap.x, y: snap.y, label: snap.snapLabel } : null;
             this.mainCanvas.style.cursor = 'crosshair';
           } else {
@@ -766,7 +816,10 @@ window.KlineChart = (function () {
 
         // 1. Active drawing tool placement
         if (this.drawMode) {
-          const snap = this._snapPoint(x, y);
+          this.shiftPressed = !!e.shiftKey;
+          const isLineTool = this._isHorizontalLockTool(this.drawMode);
+          const anchorPt = isLineTool && this.pendingPoints.length > 0 ? this.pendingPoints[0] : null;
+          const snap = this._resolveDrawPoint(x, y, anchorPt, isLineTool && this.shiftPressed);
           const pt = { t: snap.t, price: snap.price };
 
           if (this.drawMode === 'hline') {
@@ -831,6 +884,8 @@ window.KlineChart = (function () {
               handleIdx: hit.handleIdx,
               startX: x,
               startY: y,
+              lastX: x,
+              lastY: y,
               origPoints: hit.drawing.points.map(p => ({ t: p.t, price: p.price })),
               origStartPrice: this._yToPrice(y),
               origStartT: this._xToT(x)
@@ -894,6 +949,25 @@ window.KlineChart = (function () {
       };
       this.mainCanvas.addEventListener('wheel', onWheel, { passive: false });
       this.subCanvas.addEventListener('wheel', onWheel, { passive: false });
+
+      window.addEventListener('keydown', e => {
+        if (e.key === 'Shift' && !this.shiftPressed) {
+          this.shiftPressed = true;
+          syncShiftVisual();
+        }
+      });
+      window.addEventListener('keyup', e => {
+        if (e.key === 'Shift' && this.shiftPressed) {
+          this.shiftPressed = false;
+          syncShiftVisual();
+        }
+      });
+      window.addEventListener('blur', () => {
+        if (this.shiftPressed) {
+          this.shiftPressed = false;
+          syncShiftVisual();
+        }
+      });
     }
 
     render() {
@@ -1184,7 +1258,9 @@ window.KlineChart = (function () {
 
       // Live preview while placing points
       if (this.drawMode && this.mouse.inside && this.mouse.canvas === 'main') {
-        const snap = this._snapPoint(this.mouse.x, this.mouse.y);
+        const isLineTool = this._isHorizontalLockTool(this.drawMode);
+        const anchorPt = isLineTool && this.pendingPoints.length > 0 ? this.pendingPoints[0] : null;
+        const snap = this._resolveDrawPoint(this.mouse.x, this.mouse.y, anchorPt, isLineTool && this.shiftPressed);
         const curPt = { t: snap.t, price: snap.price };
         if (this.drawMode === 'hline') {
           this._renderDrawingObject(ctx, {
