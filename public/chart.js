@@ -1320,37 +1320,64 @@ window.KlineChart = (function () {
         ctx.textBaseline = 'middle';
         ctx.fillText(lbl, bx + tw / 2, ch - MAIN_PAD_BOT + 10);
 
-        // Tonghuashun floating OHLC tooltip card (moves left if cursor is near right edge)
+        // Tonghuashun top-right OHLC info card (always pinned to top-right unless cursor enters its bounds)
         if (hb && this.opts.tooltipMode !== 'hide') {
-          const boxW = 132;
-          const boxH = 132;
-          const boxX = cx > plotW - boxW - 24 ? 10 : plotW - boxW - 10;
-          const boxY = MAIN_PAD_TOP + 4;
+          const boxW = 140;
+          const boxH = 174;
+          const rightX = plotW - boxW - 4;
+          const topY = 4;
+          const cursorInTopRight = this.mouse.canvas === 'main' && this.mouse.x >= rightX - 10 && this.mouse.y <= topY + boxH + 10;
+          const boxX = cursorInTopRight ? 6 : rightX;
+          const boxY = topY;
+
           ctx.fillStyle = C.tooltipBg;
           ctx.strokeStyle = C.tooltipBorder;
           ctx.lineWidth = 1;
           ctx.fillRect(boxX, boxY, boxW, boxH);
           ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
 
+          const prevClose = this.mouse.barIdx > 0 ? this.bars[this.mouse.barIdx - 1].close : hb.open;
+          const colorVsPrev = v => (v > prevClose ? C.up : v < prevClose ? C.down : C.flat);
+          const cursorPrice = this.mouse.canvas === 'main' ? this._yToPrice(this.mouse.y) : hb.close;
           const pct = hb.pctChg ?? 0;
           const pCol = pct > 0 ? C.up : pct < 0 ? C.down : C.flat;
+          const amp = prevClose > 0 ? ((hb.high - hb.low) / prevClose) * 100 : 0;
+          const latestClose = this.bars[len - 1]?.close ?? hb.close;
+          const sincePct = hb.close > 0 ? ((latestClose - hb.close) / hb.close) * 100 : 0;
+          const sinceCol = sincePct > 0 ? C.up : sincePct < 0 ? C.down : C.flat;
           const turnStr = hb.turnover > 0 ? `${Number(hb.turnover).toFixed(2)}%` : '--';
+
+          // Header row: date + weekday if revealed, else bar index
+          let headLeft = lbl;
+          let headRight = '';
+          if (hb.date && /^\d{4}-\d{2}-\d{2}/.test(hb.date)) {
+            const dPart = hb.date.slice(0, 10);
+            const [yy, mm, dd] = dPart.split('-').map(Number);
+            const wk = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][new Date(yy, mm - 1, dd).getDay()];
+            headLeft = dPart.replace(/-/g, '/');
+            headRight = hb.date.length > 10 ? hb.date.slice(11) : wk;
+          }
+
           const rows = [
-            ['时间', lbl, C.axisText],
-            ['开盘', fmtPrice(hb.open), hb.open >= (this.bars[this.mouse.barIdx - 1]?.close ?? hb.open) ? C.up : C.down],
-            ['最高', fmtPrice(hb.high), C.up],
-            ['最低', fmtPrice(hb.low), C.down],
-            ['收盘', fmtPrice(hb.close), pCol],
+            [headLeft, headRight, C.axisText, true],
+            ['数值', fmtPrice(cursorPrice), colorVsPrev(cursorPrice)],
+            ['开盘', fmtPrice(hb.open), colorVsPrev(hb.open)],
+            ['收盘', fmtPrice(hb.close), colorVsPrev(hb.close)],
+            ['最高', fmtPrice(hb.high), colorVsPrev(hb.high)],
+            ['最低', fmtPrice(hb.low), colorVsPrev(hb.low)],
             ['涨幅', `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`, pCol],
+            ['振幅', `+${amp.toFixed(2)}%`, C.cyan],
             ['成交量', fmtVol(hb.vol), C.cyan],
             ['成交额', fmtAmt(hb.amount), C.cyan],
-            ['换手率', turnStr, C.cyan]
+            ['换手率', turnStr, C.cyan],
+            ['至今涨幅', `${sincePct >= 0 ? '+' : ''}${sincePct.toFixed(2)}%`, sinceCol]
           ];
+
           ctx.font = '10.5px Consolas, Microsoft YaHei, monospace';
           ctx.textBaseline = 'middle';
-          rows.forEach(([k, v, vc], rIdx) => {
-            const ry = boxY + 11 + rIdx * 13.5;
-            ctx.fillStyle = C.axisText;
+          rows.forEach(([k, v, vc, isHeader], rIdx) => {
+            const ry = boxY + 11 + rIdx * 13.8;
+            ctx.fillStyle = isHeader ? C.flat : C.axisText;
             ctx.textAlign = 'left';
             ctx.fillText(k, boxX + 6, ry);
             ctx.fillStyle = vc;

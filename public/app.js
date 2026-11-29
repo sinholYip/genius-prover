@@ -150,48 +150,28 @@
     return mapped;
   }
 
-  // ---------- OHLC Info Bar Update ----------
+  // ---------- Top Strip (Period + MA Legend only; full OHLCV lives in top-right card!) ----------
   function updateChartInfo(barIdx, bar, ind) {
     if (!bar) return;
     const pName = PERIOD_LABELS[state.period] || '日K';
-    const pct = bar.pctChg ?? 0;
-    const pctCls = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
-    const sign = pct > 0 ? '+' : '';
-    const timeLabel = bar.date
-      ? bar.date
-      : (state.revealedDates && state.period === 'day' && state.revealedDates[barIdx])
-        ? state.revealedDates[barIdx]
-        : (INTRADAY_PERIODS.has(state.period) && bar.clock ? `第 ${(bar.dayIdx ?? barIdx) + 1} 日 ${bar.clock}` : '');
-    const datePart = timeLabel ? `<span style="color:var(--ths-gold)">${timeLabel}</span> · ` : '';
-
-    const turnText = bar.turnover > 0 ? `${Number(bar.turnover).toFixed(2)}%` : '--';
-    $('chart-info').innerHTML =
-      `${datePart}<strong>${pName}</strong> · ` +
-      `开 <span class="${pctCls}">${window.KlineChart.fmtPrice(bar.open)}</span> ` +
-      `高 <span class="up">${window.KlineChart.fmtPrice(bar.high)}</span> ` +
-      `低 <span class="down">${window.KlineChart.fmtPrice(bar.low)}</span> ` +
-      `收 <span class="${pctCls}">${window.KlineChart.fmtPrice(bar.close)}</span> ` +
-      `<span class="${pctCls}">${sign}${pct.toFixed(2)}%</span> · ` +
-      `量 <span class="cyan">${window.KlineChart.fmtVol(bar.vol)}</span> · ` +
-      `额 <span class="cyan">${window.KlineChart.fmtAmt(bar.amount)}</span> · ` +
-      `换 <span class="cyan">${turnText}</span>`;
-
-    // Classic Tonghuashun 远航版 MA legend values (theme-aware)
     const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    const parts = [];
+    const maParts = [];
     if ($('ma5-check').checked && ind?.ma5?.[barIdx]) {
-      parts.push(`<span style="color:${isLight ? '#222222' : '#d4d4d4'}">MA5:${window.KlineChart.fmtPrice(ind.ma5[barIdx])}</span>`);
+      maParts.push(`<span style="color:${isLight ? '#222222' : '#d8d8d8'}">MA5:${window.KlineChart.fmtPrice(ind.ma5[barIdx])}</span>`);
     }
     if ($('ma10-check').checked && ind?.ma10?.[barIdx]) {
-      parts.push(`<span style="color:${isLight ? '#b88212' : '#d9a726'}">MA10:${window.KlineChart.fmtPrice(ind.ma10[barIdx])}</span>`);
+      maParts.push(`<span style="color:${isLight ? '#b88212' : '#d9a726'}">MA10:${window.KlineChart.fmtPrice(ind.ma10[barIdx])}</span>`);
     }
     if ($('ma20-check').checked && ind?.ma20?.[barIdx]) {
-      parts.push(`<span style="color:${isLight ? '#b53bc9' : '#c458d6'}">MA20:${window.KlineChart.fmtPrice(ind.ma20[barIdx])}</span>`);
+      maParts.push(`<span style="color:${isLight ? '#b53bc9' : '#c458d6'}">MA20:${window.KlineChart.fmtPrice(ind.ma20[barIdx])}</span>`);
     }
     if ($('ma60-check').checked && ind?.ma60?.[barIdx]) {
-      parts.push(`<span style="color:${isLight ? '#13a14b' : '#24b562'}">MA60:${window.KlineChart.fmtPrice(ind.ma60[barIdx])}</span>`);
+      maParts.push(`<span style="color:${isLight ? '#13a14b' : '#24b562'}">MA60:${window.KlineChart.fmtPrice(ind.ma60[barIdx])}</span>`);
     }
-    $('ma-legend').innerHTML = parts.join('');
+
+    const maHtml = maParts.length ? `  均线  ${maParts.join('  ')}` : '';
+    $('chart-info').innerHTML = `<strong>${pName}</strong>${maHtml}`;
+    $('ma-legend').textContent = state.fq === 'hfq' ? '后复权' : '前复权';
   }
 
   // ---------- Account & Order UI Refresh ----------
