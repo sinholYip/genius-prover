@@ -1419,17 +1419,19 @@ window.KlineChart = (function () {
         ctx.textBaseline = 'middle';
         ctx.fillText(lbl, bx + tw / 2, ch - MAIN_PAD_BOT + 10);
 
-        // Tonghuashun top-right OHLC info card (roomy 12px typography & generous spacing matching Tonghuashun)
+        // Tonghuashun OHLC info card: docked at top-left so newest right-side candles stay unobstructed
+        // (auto-flips to top-right only when cursor itself enters the top-left card bounds)
         if (hb && this.opts.tooltipMode !== 'hide') {
           const boxW = 172;
           const rowH = 18.5;
           const padX = 10;
           const padY = 9;
           const boxH = Math.round(padY * 2 + 12 * rowH + 4);
+          const leftX = 8;
           const rightX = plotW - boxW - 6;
           const topY = 6;
-          const cursorInTopRight = this.mouse.canvas === 'main' && this.mouse.x >= rightX - 10 && this.mouse.y <= topY + boxH + 10;
-          const boxX = cursorInTopRight ? 8 : rightX;
+          const cursorInTopLeft = this.mouse.canvas === 'main' && this.mouse.x <= leftX + boxW + 10 && this.mouse.y <= topY + boxH + 10;
+          const boxX = cursorInTopLeft ? rightX : leftX;
           const boxY = topY;
 
           ctx.fillStyle = C.tooltipBg;
