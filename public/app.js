@@ -135,6 +135,7 @@
     costPrice: 0,
     totalFee: 0,
     startRefPrice: 0,
+    initialPosition: null,
     trades: [],
 
     // Order UI
@@ -174,6 +175,7 @@
         costPrice: state.costPrice,
         totalFee: state.totalFee,
         startRefPrice: state.startRefPrice,
+        initialPosition: state.initialPosition,
         trades: state.trades,
         drawings: chart ? chart.exportDrawings() : [],
         marginDebt: state.marginDebt,
@@ -633,6 +635,7 @@
       state.positionCostBasis = 0;
       state.costPrice = 0;
       state.totalFee = 0;
+      state.initialPosition = null;
       state.trades = [];
       state.startRefPrice = data.bars[data.bars.length - 1]?.close || 1;
 
@@ -674,6 +677,7 @@
             state.marginDebt += borrow;
           }
           state.totalFee += fee;
+          state.initialPosition = { shares: lots, price: state.startRefPrice, fee };
           state.lockedShares = 0;
           state.lockedOnStep = -1;
           const levHint = state.leverage > 1 ? `（${state.leverage}x两融，已融资 ${fmtMoney(state.marginDebt)}）` : '';
@@ -828,18 +832,24 @@
             state.positionCostBasis = 0;
             state.costPrice = 0;
             state.totalFee += fee;
+            const afterLiqMetrics = getMarginMetrics(latest.close);
             state.trades.push({
               step: state.step,
               sub5: state.sub5,
               clock: state.clock,
+              period: state.period,
               barIdx: state.dailyBars.length - 1,
               side: 'sell',
+              orderType: 'forced',
               shares: liqShares,
               price: latest.close,
               amount: amt,
               fee,
               costAfter: 0,
               sharesAfter: 0,
+              cashAfter: state.cash,
+              equityAfter: afterLiqMetrics.equity,
+              positionRatioPct: 0,
               forced: true
             });
           }
@@ -984,12 +994,15 @@
         state.lockedOnStep = state.step;
       }
 
+      const afterBuyMetrics = getMarginMetrics(execPrice);
       state.trades.push({
         step: state.step,
         sub5: state.sub5,
         clock: state.clock,
+        period: state.period,
         barIdx: curBarIdx,
         side: 'buy',
+        orderType: state.orderType,
         shares,
         price: execPrice,
         amount: amt,
@@ -997,6 +1010,9 @@
         borrowed,
         costAfter: state.costPrice,
         sharesAfter: state.shares,
+        cashAfter: state.cash,
+        equityAfter: afterBuyMetrics.equity,
+        positionRatioPct: afterBuyMetrics.equity > 0 ? +((afterBuyMetrics.mv / afterBuyMetrics.equity) * 100).toFixed(1) : 0,
         ma20,
         distMa20Pct
       });
@@ -1061,12 +1077,15 @@
         state.costPrice = state.positionCostBasis / state.shares;
       }
 
+      const afterSellMetrics = getMarginMetrics(execPrice);
       state.trades.push({
         step: state.step,
         sub5: state.sub5,
         clock: state.clock,
+        period: state.period,
         barIdx: curBarIdx,
         side: 'sell',
+        orderType: state.orderType,
         shares,
         price: execPrice,
         amount: amt,
@@ -1074,6 +1093,9 @@
         repaid,
         costAfter: state.shares > 0 ? state.costPrice : 0,
         sharesAfter: state.shares,
+        cashAfter: state.cash,
+        equityAfter: afterSellMetrics.equity,
+        positionRatioPct: afterSellMetrics.equity > 0 ? +((afterSellMetrics.mv / afterSellMetrics.equity) * 100).toFixed(1) : 0,
         ma20,
         distMa20Pct
       });
@@ -1255,6 +1277,7 @@
       $('inp-cash').value = Math.round(profileAccountEquity);
 
       // Persist stats to both localStorage and backend data/profile.json
+      const settledAt = Date.now();
       recordRoundStats({
         retPct,
         pnl: +pnl.toFixed(2),
@@ -1265,7 +1288,41 @@
         violations: violationBuys,
         market: state.market,
         mode: state.mode,
-        ts: Date.now()
+        ts: settledAt
+      });
+
+      // Persist full trade-by-trade delivery order archive to local data/delivery-orders.jsonl
+      archiveDeliveryOrder({
+        levelId: state.levelId,
+        step: state.step,
+        sub5: state.sub5,
+        clock: state.clock,
+        market: state.market,
+        mode: state.mode,
+        duration: state.duration,
+        fq: state.fq,
+        difficulty: state.difficulty,
+        leverage: state.leverage,
+        limitPct: state.limitPct,
+        shape: data.shape,
+        settledAt,
+        initialPosition: state.initialPosition,
+        summary: {
+          initialCash: state.initialCash,
+          finalTotal: profileAccountEquity,
+          cashEnd: state.cash,
+          sharesEnd: state.shares,
+          costPriceEnd: state.shares > 0 ? state.costPrice : 0,
+          pnl: +pnl.toFixed(2),
+          retPct,
+          holdRetPct,
+          startRefPrice: state.startRefPrice,
+          endPrice,
+          totalFee: +state.totalFee.toFixed(2),
+          totalInterest: +totalInterest.toFixed(2),
+          liquidated: state.liquidated
+        },
+        trades: state.trades
       });
 
       saveActiveSessionNow();
@@ -1337,6 +1394,7 @@
     state.marginAlertLevel = 'safe';
     state.positionCostBasis = 0;
     state.costPrice = 0;
+    state.initialPosition = null;
     state.trades = [];
     $('result-card').classList.add('hidden');
     $('trade-card').classList.add('hidden');
@@ -1435,6 +1493,259 @@
       `平均 ${avgTrades.toFixed(1)} 笔/关 · 顺势买点率 ${(100 - violRate).toFixed(0)}% · ${advice}`;
 
     window.KlineChart.renderStatsCurve($('stats-curve'), hist);
+  }
+
+  // ---------- Local Trade-by-Trade Delivery Order Archive ----------
+  function escHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function updateArchiveCountUI(total) {
+    const n = Math.max(0, Number(total) || 0);
+    const badge = $('archive-count-badge');
+    if (badge) badge.textContent = `${n} 关`;
+    const modalTag = $('archive-modal-count');
+    if (modalTag) modalTag.textContent = `共 ${n} 关`;
+  }
+
+  async function refreshArchiveCount() {
+    try {
+      const r = await fetch('/api/delivery-orders?limit=1');
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data && typeof data.total === 'number') {
+        updateArchiveCountUI(data.total);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function archiveDeliveryOrder(payload) {
+    const tipEl = $('archive-saved-tip');
+    if (tipEl) tipEl.textContent = '正在归档本关逐笔交割单...';
+    try {
+      const r = await fetch('/api/delivery-orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const res = await r.json();
+      if (r.ok && res && res.ok) {
+        updateArchiveCountUI(res.total);
+        if (tipEl) {
+          tipEl.textContent = `✓ 本关逐笔交割单已自动归档（累计 ${res.total} 关）`;
+        }
+      } else if (tipEl) {
+        tipEl.textContent = '交割单归档失败，可稍后重试';
+      }
+    } catch {
+      if (tipEl) tipEl.textContent = '交割单归档失败（离线）';
+    }
+  }
+
+  function downloadDeliveryOrders(format = 'csv') {
+    const fmt = format === 'json' ? 'json' : 'csv';
+    const a = document.createElement('a');
+    a.href = `/api/delivery-orders/export?format=${fmt}`;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast(`正在导出本地交割单（${fmt.toUpperCase()}）...`, 'info', 2000);
+  }
+
+  function renderArchiveModal(data) {
+    const total = data?.total || 0;
+    const stats = data?.stats || {};
+    const records = Array.isArray(data?.records) ? data.records : [];
+    updateArchiveCountUI(total);
+
+    const summaryEl = $('archive-summary-bar');
+    if (summaryEl) {
+      const netCls = (stats.netPnl || 0) > 0 ? 'up' : (stats.netPnl || 0) < 0 ? 'down' : 'flat';
+      const netSign = (stats.netPnl || 0) > 0 ? '+' : '';
+      const alphaCls = (stats.avgAlphaPct || 0) > 0 ? 'up' : (stats.avgAlphaPct || 0) < 0 ? 'down' : 'flat';
+      const alphaSign = (stats.avgAlphaPct || 0) > 0 ? '+' : '';
+      summaryEl.innerHTML = `
+        <div class="arc-stat"><div class="arc-stat-k">归档关数</div><div class="arc-stat-v num">${total} 关（实战 ${stats.activeRounds || 0}）</div></div>
+        <div class="arc-stat"><div class="arc-stat-k">总成交笔数</div><div class="arc-stat-v num">${stats.totalTrades || 0} 笔（${stats.totalBuys || 0}买/${stats.totalSells || 0}卖）</div></div>
+        <div class="arc-stat"><div class="arc-stat-k">实战胜率</div><div class="arc-stat-v num">${(stats.winRatePct || 0).toFixed(1)}%</div></div>
+        <div class="arc-stat"><div class="arc-stat-k">累计盈亏</div><div class="arc-stat-v num ${netCls}">${netSign}${fmtMoney(stats.netPnl || 0)}</div></div>
+        <div class="arc-stat"><div class="arc-stat-k">顺势买点率</div><div class="arc-stat-v num">${(stats.rightSideBuyRatePct ?? 100).toFixed(1)}%</div></div>
+        <div class="arc-stat"><div class="arc-stat-k">场均超额 Alpha</div><div class="arc-stat-v num ${alphaCls}">${alphaSign}${(stats.avgAlphaPct || 0).toFixed(2)}%</div></div>
+      `;
+    }
+
+    const listEl = $('archive-list');
+    if (!listEl) return;
+    if (!records.length) {
+      listEl.innerHTML = '<div class="archive-empty">暂无归档交割单，结算任意一关后将自动保存逐笔成交明细至本地 data/delivery-orders.jsonl。</div>';
+      return;
+    }
+
+    listEl.innerHTML = records.map((r, idx) => {
+      const s = r.summary || {};
+      const pr = r.periodRange || {};
+      const st = r.stock || {};
+      const retPct = Number(s.retPct) || 0;
+      const holdRetPct = Number(s.holdRetPct) || 0;
+      const alphaPct = Number(s.alphaPct) || 0;
+      const pnl = Number(s.pnl) || 0;
+      const retCls = retPct > 0.0001 ? 'up' : retPct < -0.0001 ? 'down' : 'flat';
+      const alphaCls = alphaPct > 0.0001 ? 'up' : alphaPct < -0.0001 ? 'down' : 'flat';
+      const retSign = retPct > 0 ? '+' : '';
+      const pnlSign = pnl > 0 ? '+' : '';
+      const alphaSign = alphaPct > 0 ? '+' : '';
+      const holdSign = holdRetPct > 0 ? '+' : '';
+      const stockLabel = st.code ? `${st.name || ''} (${st.code})` : '未知标的';
+      const dateSpan = pr.startDate && pr.endDate ? `${pr.startDate} ~ ${pr.endDate}` : '';
+      const mktLabel = r.market === 'hk' ? '港股' : 'A股';
+      const modeLabel = MODE_LABELS[r.mode] || r.mode || '';
+      const levLabel = (r.leverage || 1) > 1 ? ` · ${r.leverage}x两融` : '';
+      const trades = Array.isArray(r.trades) ? r.trades : [];
+      const expanded = idx === 0;
+
+      let tableHtml = '<div class="archive-empty" style="padding:12px;">本关全程空仓观望，无逐笔成交。</div>';
+      if (trades.length > 0) {
+        const rowsHtml = trades.map(t => {
+          const sideCls = t.forced ? 'arc-side-force' : (t.side === 'buy' ? 'arc-side-buy' : 'arc-side-sell');
+          const sideTxt = t.forced ? '强平' : (t.side === 'buy' ? '买入' : '卖出');
+          const periodTxt = PERIOD_LABELS[t.period] || t.period || '日K';
+          const priceTxt = window.KlineChart.fmtPrice(t.price);
+          const posTxt = t.positionRatioPct !== null && t.positionRatioPct !== undefined ? `${Number(t.positionRatioPct).toFixed(1)}%` : '--';
+          const costTxt = t.costAfter > 0 ? window.KlineChart.fmtPrice(t.costAfter) : '--';
+          let maTxt = '--';
+          if (t.distMa20Pct !== null && t.distMa20Pct !== undefined) {
+            const d = Number(t.distMa20Pct);
+            const dSign = d >= 0 ? '+' : '';
+            if (t.side === 'buy') {
+              const tagCls = t.trendTag === 'left' ? 'arc-tag-left' : 'arc-tag-right';
+              const tagTxt = t.trendTag === 'left' ? '左侧' : '右侧';
+              maTxt = `<span class="${tagCls}">${dSign}${d.toFixed(1)}% ${tagTxt}</span>`;
+            } else {
+              maTxt = `${dSign}${d.toFixed(1)}%`;
+            }
+          }
+          let rPnlTxt = '--';
+          if (t.side === 'sell' && t.realizedPnl !== null && t.realizedPnl !== undefined) {
+            const rp = Number(t.realizedPnl);
+            const rpPct = Number(t.realizedPnlPct) || 0;
+            const rpCls = rp > 0 ? 'up' : rp < 0 ? 'down' : 'flat';
+            const rpSign = rp > 0 ? '+' : '';
+            const holdDaysTxt = t.holdingDays !== null && t.holdingDays !== undefined ? `/${t.holdingDays}日` : '';
+            rPnlTxt = `<span class="${rpCls}">${rpSign}${fmtMoney(rp)} (${rpSign}${rpPct.toFixed(1)}%${holdDaysTxt})</span>`;
+          }
+          return `
+            <tr>
+              <td class="num">${t.seq || ''}</td>
+              <td class="num">${escHtml(t.date || `第${(t.step || 0) + 1}日`)} ${escHtml(t.clock || '')}</td>
+              <td>${escHtml(periodTxt)}</td>
+              <td class="${sideCls}">${sideTxt}</td>
+              <td class="num">${priceTxt}</td>
+              <td class="num">${t.lots || Math.round((t.shares || 0) / 100)}手 (${t.shares || 0})</td>
+              <td class="num">${fmtMoney(t.amount || 0)}</td>
+              <td class="num">${fmtMoney(t.fee || 0)}</td>
+              <td class="num">${posTxt}</td>
+              <td class="num">${costTxt}</td>
+              <td class="num">${maTxt}</td>
+              <td class="num">${rPnlTxt}</td>
+            </tr>
+          `;
+        }).join('');
+
+        tableHtml = `
+          <div class="arc-table-wrap">
+            <table class="archive-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>成交日期/时刻</th>
+                  <th>周期</th>
+                  <th>方向</th>
+                  <th>成交价</th>
+                  <th>手数(股)</th>
+                  <th>成交额</th>
+                  <th>手续费</th>
+                  <th>仓位</th>
+                  <th>摊薄成本</th>
+                  <th>MA20偏离</th>
+                  <th>实现盈亏/持股</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="archive-round">
+          <div class="archive-round-head" data-arc-toggle="${idx}">
+            <div class="arc-head-main">
+              <span class="arc-stock">${escHtml(stockLabel)}</span>
+              <span class="arc-meta num">${escHtml(r.settledTime || '')}</span>
+              <span class="arc-meta">${escHtml(mktLabel)} · ${escHtml(modeLabel)}${escHtml(levLabel)}</span>
+              ${dateSpan ? `<span class="arc-meta num">${escHtml(dateSpan)}</span>` : ''}
+              ${r.shape ? `<span class="arc-shape-tag">${escHtml(r.shape)}</span>` : ''}
+            </div>
+            <div class="arc-head-right num">
+              <span class="${retCls}">${retSign}${retPct.toFixed(2)}% (${pnlSign}${fmtMoney(pnl)})</span>
+              <span class="arc-meta">${s.buyCount || 0}买/${s.sellCount || 0}卖</span>
+              <span class="arc-chevron">${expanded ? '▾' : '▸'}</span>
+            </div>
+          </div>
+          <div class="archive-round-detail ${expanded ? '' : 'hidden'}" data-arc-detail="${idx}">
+            <div class="arc-round-metrics num">
+              <span>起止资金：${fmtMoney(s.initialCash || 0)} → ${fmtMoney(s.finalTotal || 0)}</span>
+              <span>躺平基准：${holdSign}${holdRetPct.toFixed(2)}%</span>
+              <span class="${alphaCls}">超额 Alpha：${alphaSign}${alphaPct.toFixed(2)}%</span>
+              <span>手续费：${fmtMoney(s.totalFee || 0)}${(s.totalInterest || 0) > 0 ? ` · 利息：${fmtMoney(s.totalInterest)}` : ''}</span>
+              <span>左侧买点：${s.violationBuys || 0}/${s.buyCount || 0}</span>
+              ${s.sharesEnd > 0 ? `<span>结算余仓：${s.sharesEnd} 股</span>` : ''}
+              ${s.liquidated ? '<span style="color:#ff9800;font-weight:700;">已触发两融强平</span>' : ''}
+            </div>
+            ${tableHtml}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-arc-toggle]').forEach(head => {
+      head.addEventListener('click', () => {
+        const idx = head.getAttribute('data-arc-toggle');
+        const detail = listEl.querySelector(`[data-arc-detail="${idx}"]`);
+        const chev = head.querySelector('.arc-chevron');
+        if (!detail) return;
+        const hidden = detail.classList.toggle('hidden');
+        if (chev) chev.textContent = hidden ? '▸' : '▾';
+      });
+    });
+  }
+
+  async function openArchiveModal() {
+    const modal = $('archive-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    const listEl = $('archive-list');
+    if (listEl) {
+      listEl.innerHTML = '<div class="archive-empty">正在读取本地交割单归档...</div>';
+    }
+    try {
+      const r = await fetch('/api/delivery-orders?limit=200');
+      if (!r.ok) throw new Error('读取失败');
+      const data = await r.json();
+      renderArchiveModal(data);
+    } catch (err) {
+      if (listEl) {
+        listEl.innerHTML = `<div class="archive-empty">读取本地归档失败：${escHtml(err.message)}</div>`;
+      }
+    }
   }
 
   // ---------- Indicator & Controls Sync ----------
@@ -1922,6 +2233,19 @@
     $('settings-modal').addEventListener('click', e => {
       if (e.target === $('settings-modal')) closeSettings();
     });
+
+    // Local delivery order archive modal & export buttons
+    const closeArchive = () => $('archive-modal')?.classList.add('hidden');
+    $('btn-open-archive')?.addEventListener('click', openArchiveModal);
+    $('btn-result-archive')?.addEventListener('click', openArchiveModal);
+    $('btn-export-archive-csv')?.addEventListener('click', () => downloadDeliveryOrders('csv'));
+    $('btn-archive-csv')?.addEventListener('click', () => downloadDeliveryOrders('csv'));
+    $('btn-archive-json')?.addEventListener('click', () => downloadDeliveryOrders('json'));
+    $('btn-archive-close')?.addEventListener('click', closeArchive);
+    $('btn-archive-ok')?.addEventListener('click', closeArchive);
+    $('archive-modal')?.addEventListener('click', e => {
+      if (e.target === $('archive-modal')) closeArchive();
+    });
     $('btn-settings-reset').addEventListener('click', () => {
       chartPrefs = normalizeChartPrefs(null);
       if (state.nakedMaOverride) state.nakedMaOverride = null;
@@ -2165,9 +2489,11 @@
     // Keyboard shortcuts
     window.addEventListener('keydown', e => {
       const settingsOpen = !$('settings-modal').classList.contains('hidden');
-      if (settingsOpen) {
+      const archiveOpen = $('archive-modal') && !$('archive-modal').classList.contains('hidden');
+      if (settingsOpen || archiveOpen) {
         if (e.key === 'Escape') {
           $('settings-modal').classList.add('hidden');
+          $('archive-modal')?.classList.add('hidden');
         }
         return;
       }
@@ -2273,6 +2599,8 @@
       refreshAccountUI();
     }
 
+    refreshArchiveCount();
+
     // 2. Seamlessly resume active in-progress round (including holdings, P&L, trades & drawings)
     try {
       const r = await fetch('/api/session/active');
@@ -2319,6 +2647,7 @@
         ? cs.positionCostBasis
         : state.costPrice * state.shares;
       state.totalFee = cs.totalFee || 0;
+      state.initialPosition = cs.initialPosition || null;
       state.trades = Array.isArray(cs.trades) ? cs.trades : [];
       state.startRefPrice = cs.startRefPrice || state.dailyBars[state.startIdx]?.close || data.bars[0].close;
 

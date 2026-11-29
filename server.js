@@ -24,7 +24,11 @@ const {
   appendStatRecord,
   loadActiveSession,
   saveActiveSession,
-  clearActiveSession
+  clearActiveSession,
+  loadDeliveryOrders,
+  buildDeliveryOrderRecord,
+  appendDeliveryOrder,
+  exportDeliveryOrdersCsv
 } = require('./src/storage');
 
 const PORT = Number(process.env.PORT) || 3456;
@@ -204,6 +208,56 @@ async function handleApi(req, res, urlObj) {
   if (req.method === 'POST' && pathname === '/api/profile/record') {
     const body = await readBody(req);
     return sendJson(res, 200, appendStatRecord(body));
+  }
+
+  // GET /api/delivery-orders — list archived round-by-round & trade-by-trade delivery orders
+  if (req.method === 'GET' && pathname === '/api/delivery-orders') {
+    const limit = urlObj.searchParams.get('limit') || '100';
+    const offset = urlObj.searchParams.get('offset') || '0';
+    const order = urlObj.searchParams.get('order') || 'desc';
+    return sendJson(res, 200, loadDeliveryOrders({ limit, offset, order }));
+  }
+
+  // POST /api/delivery-orders — archive a settled round's complete trade-by-trade delivery order
+  if (req.method === 'POST' && pathname === '/api/delivery-orders') {
+    const body = await readBody(req);
+    let session = body.levelId ? SESSIONS.get(body.levelId) : null;
+    if (!session && body.levelId) {
+      const saved = loadActiveSession();
+      if (saved && saved.session && saved.session.id === body.levelId) {
+        session = saved.session;
+      }
+    }
+    const record = buildDeliveryOrderRecord(session, body);
+    const result = appendDeliveryOrder(record);
+    return sendJson(res, result.ok ? 200 : 500, result);
+  }
+
+  // GET /api/delivery-orders/export?format=csv|json — export archived delivery orders
+  if (req.method === 'GET' && pathname === '/api/delivery-orders/export') {
+    const format = (urlObj.searchParams.get('format') || 'csv').toLowerCase();
+    const { records, stats } = loadDeliveryOrders({ order: 'desc' });
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+    if (format === 'json') {
+      const payload = JSON.stringify({ exportedAt: now.toISOString(), total: records.length, stats, records }, null, 2);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="delivery-orders-${stamp}.json"`,
+        'Cache-Control': 'no-store'
+      });
+      return res.end(payload);
+    }
+
+    const csv = exportDeliveryOrdersCsv(records);
+    res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="delivery-orders-${stamp}.csv"`,
+      'Cache-Control': 'no-store'
+    });
+    return res.end(csv);
   }
 
   // GET /api/session/active — resume in-progress round seamlessly on reload / new tab

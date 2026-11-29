@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>天才证明器 · 同花顺操盘终端</title>
-  <link rel="stylesheet" href="/styles.css?v=14" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body>
   <!-- 同花顺风格顶部行情终端栏（无反馈功能） -->
@@ -431,6 +431,10 @@
 
           <div class="reveal-area">
             <div id="reveal-result" class="reveal-result hidden"></div>
+            <div class="archive-saved-bar" id="archive-saved-bar">
+              <span id="archive-saved-tip">已自动归档本地逐笔交割单</span>
+              <button type="button" id="btn-result-archive" class="archive-inline-btn">查看交割单</button>
+            </div>
             <div class="result-actions">
               <button type="button" id="btn-reveal" class="btn-reveal">揭晓真实名称</button>
               <button type="button" id="btn-to-setup" class="tool-btn" style="height:31px;border-color:var(--border-strong);">修改设置</button>
@@ -499,6 +503,13 @@
             <canvas id="stats-curve"></canvas>
           </div>
           <div id="stats-diag" class="stats-diag">完成首关后将生成纪律诊断与净值曲线。</div>
+          <div class="stats-archive-row">
+            <button type="button" id="btn-open-archive" class="archive-btn">
+              <span>逐笔交割单归档</span>
+              <span class="archive-count-pill num" id="archive-count-badge">0 关</span>
+            </button>
+            <button type="button" id="btn-export-archive-csv" class="tool-btn archive-export-mini" title="导出全部归档交割单为 CSV（支持 Excel / WPS 打开）">导出 CSV</button>
+          </div>
         </div>
       </section>
     </aside>
@@ -593,6 +604,31 @@
     </div>
   </div>
 
+  <!-- 本地逐笔交割单归档弹窗 -->
+  <div id="archive-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="本地逐笔交割单归档">
+    <div class="settings-dialog archive-dialog">
+      <div class="settings-header">
+        <div class="archive-header-left">
+          <span>本地逐笔交割单归档</span>
+          <span class="archive-header-tag num" id="archive-modal-count">0 关</span>
+        </div>
+        <div class="archive-header-actions">
+          <button type="button" id="btn-archive-csv" class="tool-btn">导出 CSV</button>
+          <button type="button" id="btn-archive-json" class="tool-btn">导出 JSON</button>
+          <button type="button" id="btn-archive-close" class="settings-close" title="关闭">✕</button>
+        </div>
+      </div>
+      <div class="archive-summary-bar" id="archive-summary-bar"></div>
+      <div class="settings-body archive-body" id="archive-list">
+        <div class="archive-empty">暂无归档交割单，结算任意一关后将自动保存逐笔成交明细。</div>
+      </div>
+      <div class="settings-footer archive-footer">
+        <span class="archive-path-hint">本地归档文件：data/delivery-orders.jsonl（每关结算自动追加，刷新不丢失）</span>
+        <button type="button" id="btn-archive-ok" class="btn-stg-ok">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 移动端底部快捷操盘栏 -->
   <div class="mobile-bar" id="mobile-bar">
     <button type="button" id="m-btn-buy" class="m-btn m-buy" disabled>买入</button>
@@ -600,8 +636,8 @@
     <button type="button" id="m-btn-sell" class="m-btn m-sell" disabled>卖出</button>
   </div>
 
-  <script src="/indicators.js?v=14"></script>
-  <script src="/chart.js?v=14"></script>
-  <script src="/app.js?v=14"></script>
+  <script src="/indicators.js?v=15"></script>
+  <script src="/chart.js?v=15"></script>
+  <script src="/app.js?v=15"></script>
 </body>
 </html>
