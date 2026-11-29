@@ -133,7 +133,8 @@ function getPeriodBarsAtCursor(session, period, step, sub5) {
       clampedSub5,
       period,
       session.id,
-      session.intraday5mCache
+      session.intraday5mCache,
+      session.startIdx
     );
   } else {
     throw new Error('不支持的周期');
@@ -150,6 +151,8 @@ function getPeriodBarsAtCursor(session, period, step, sub5) {
   };
 }
 
+// Anchored strictly to daily K-line (+1 trading day per click across ALL timeframes):
+// 日K +1根 | 60分 +4根 | 30分 +8根 | 15分 +16根 | 5分 +48根 | 周/月K 同步累加该日
 function computeNextCursor(session, period, curStep, curSub5) {
   const maxStep = session.durationBars;
   let step = Math.max(0, Math.min(maxStep, curStep));
@@ -159,76 +162,14 @@ function computeNextCursor(session, period, curStep, curSub5) {
     return { step: maxStep, sub5: SUB5_PER_DAY, atEnd: true };
   }
 
-  const intradayStepMap = { min5: 1, min15: 3, min30: 6, min60: 12 };
-  if (intradayStepMap[period]) {
-    const inc = intradayStepMap[period];
-    if (sub5 >= SUB5_PER_DAY) {
-      if (step < maxStep) {
-        step += 1;
-        sub5 = inc;
-      }
-    } else {
-      // Snap up to next period boundary (e.g. if sub5=1 in min15 -> 3; if sub5=3 -> 6)
-      const nextBoundary = (Math.floor(sub5 / inc) + 1) * inc;
-      sub5 = Math.min(SUB5_PER_DAY, nextBoundary);
-    }
-    return { step, sub5, atEnd: step >= maxStep && sub5 >= SUB5_PER_DAY };
+  if (sub5 < SUB5_PER_DAY) {
+    // If resumed from an older mid-day saved session, complete today first
+    sub5 = SUB5_PER_DAY;
+  } else if (step < maxStep) {
+    step += 1;
+    sub5 = SUB5_PER_DAY;
   }
-
-  if (period === 'day') {
-    if (sub5 < SUB5_PER_DAY) {
-      sub5 = SUB5_PER_DAY;
-    } else if (step < maxStep) {
-      step += 1;
-      sub5 = SUB5_PER_DAY;
-    }
-    return { step, sub5, atEnd: step >= maxStep && sub5 >= SUB5_PER_DAY };
-  }
-
-  if (period === 'week' || period === 'month') {
-    const keyFn = d => (period === 'week' ? getWeekKey(d) : d.slice(0, 7));
-    const curIdx = session.startIdx + step;
-    const curKey = keyFn(session.allBars[curIdx].date);
-
-    // First check if current week/month still has remaining days in this same period
-    let targetStep = step;
-    if (sub5 < SUB5_PER_DAY) {
-      // Finish current week/month first
-      while (targetStep < maxStep) {
-        const nextBar = session.allBars[session.startIdx + targetStep + 1];
-        if (!nextBar || keyFn(nextBar.date) !== curKey) break;
-        targetStep++;
-      }
-      return { step: targetStep, sub5: SUB5_PER_DAY, atEnd: targetStep >= maxStep };
-    }
-
-    // Check if there are remaining days in the current week/month
-    let hasMoreInCur = false;
-    if (step < maxStep) {
-      const nextBar = session.allBars[session.startIdx + step + 1];
-      if (nextBar && keyFn(nextBar.date) === curKey) hasMoreInCur = true;
-    }
-
-    if (hasMoreInCur) {
-      while (targetStep < maxStep) {
-        const nextBar = session.allBars[session.startIdx + targetStep + 1];
-        if (!nextBar || keyFn(nextBar.date) !== curKey) break;
-        targetStep++;
-      }
-    } else if (step < maxStep) {
-      // Move into the next week/month and advance to its closing trading day
-      targetStep = step + 1;
-      const newKey = keyFn(session.allBars[session.startIdx + targetStep].date);
-      while (targetStep < maxStep) {
-        const nextBar = session.allBars[session.startIdx + targetStep + 1];
-        if (!nextBar || keyFn(nextBar.date) !== newKey) break;
-        targetStep++;
-      }
-    }
-    return { step: targetStep, sub5: SUB5_PER_DAY, atEnd: targetStep >= maxStep };
-  }
-
-  return { step: Math.min(maxStep, step + 1), sub5: SUB5_PER_DAY, atEnd: step + 1 >= maxStep };
+  return { step, sub5, atEnd: step >= maxStep && sub5 >= SUB5_PER_DAY };
 }
 
 function cleanupOldSessions() {

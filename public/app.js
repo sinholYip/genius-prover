@@ -148,6 +148,7 @@
   let profileBaseCapital = 500000;
   let profileAccountEquity = 500000;
   let persistTimer = null;
+  let isAdvancing = false;
 
   function scheduleSessionSave() {
     if (!state.active || !state.levelId) return;
@@ -429,9 +430,18 @@
     submitBtn.textContent = state.side === 'buy' ? '确认买入' : '确认卖出';
     submitBtn.className = 'btn-submit ' + (state.side === 'buy' ? 'btn-buy-exec' : 'btn-sell-exec');
 
+    const NEXT_STEP_HINT = {
+      day: '+1日',
+      week: '+1日',
+      month: '+1日',
+      min60: '+4根·1日',
+      min30: '+8根·1日',
+      min15: '+16根·1日',
+      min5: '+48根·1日'
+    };
     const nextBtn = $('btn-next');
-    nextBtn.disabled = !state.active || state.settled || atEnd;
-    nextBtn.textContent = state.active ? `下一根 ▶ (${PERIOD_LABELS[state.period]})` : '下一根 ▶';
+    nextBtn.disabled = !state.active || state.settled || atEnd || isAdvancing;
+    nextBtn.textContent = state.active ? `下一根 ▶ (${NEXT_STEP_HINT[state.period] || '+1日'})` : '下一根 ▶';
 
     $('m-btn-buy').disabled = !canTrade;
     $('m-btn-sell').disabled = !canTrade;
@@ -635,12 +645,13 @@
   }
 
   async function nextBar() {
-    if (!state.active || state.settled) return;
+    if (!state.active || state.settled || isAdvancing) return;
     if (state.step >= state.totalSteps && state.sub5 >= SUB5_PER_DAY) {
       await settleLevel();
       return;
     }
 
+    isAdvancing = true;
     try {
       const resp = await fetch(`/api/level/${state.levelId}/advance`, {
         method: 'POST',
@@ -761,6 +772,9 @@
       }
     } catch (err) {
       showToast('推进失败：' + err.message, 'error');
+    } finally {
+      isAdvancing = false;
+      refreshOrderEstimate();
     }
   }
 

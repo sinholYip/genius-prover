@@ -748,15 +748,21 @@ function aggregateByPeriod(dailyBars, period) {
 }
 
 // Aggregate canonical 5-minute bars into min5 / min15 / min30 / min60 up to exact (curDayIdx, sub5)
-function buildSyncedIntradayBars(allBars, curDayIdx, sub5, period, seedStr, cacheMap) {
+// Anchored to sessionStartIdx so each +1 trading day strictly appends +48 / +16 / +8 / +4 bars without sliding away!
+function buildSyncedIntradayBars(allBars, curDayIdx, sub5, period, seedStr, cacheMap, sessionStartIdx = null) {
   const groupSizeMap = { min5: 1, min15: 3, min30: 6, min60: 12 };
-  const daysWindowMap = { min5: 6, min15: 16, min30: 30, min60: 60 };
+  const preDaysMap = { min5: 5, min15: 14, min30: 24, min60: 49 };
+  const maxTotalDaysMap = { min5: 30, min15: 75, min30: 140, min60: 260 };
   const groupSize = groupSizeMap[period] || 12;
-  const daysWindow = daysWindowMap[period] || 30;
+  const preDays = preDaysMap[period] || 24;
+  const maxDays = maxTotalDaysMap[period] || 140;
 
   const clampedIdx = Math.max(0, Math.min(allBars.length - 1, curDayIdx));
   const clampedSub = Math.max(1, Math.min(SUB5_PER_DAY, sub5));
-  const startDay = Math.max(0, clampedIdx - daysWindow + 1);
+  const anchorStart = sessionStartIdx !== null
+    ? Math.max(0, sessionStartIdx - preDays)
+    : Math.max(0, clampedIdx - preDays);
+  const startDay = Math.max(anchorStart, clampedIdx - maxDays + 1);
 
   const out = [];
   let prevClose = startDay > 0 ? allBars[startDay - 1].close : allBars[startDay].open;
