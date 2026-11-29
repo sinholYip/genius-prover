@@ -1,0 +1,1215 @@
+'use strict';
+
+(function () {
+  const MODE_LABELS = {
+    random: '随机',
+    trend: '趋势拿单',
+    range: '震荡',
+    trap: '陷阱/止损',
+    sellwave: '主升浪全程',
+    pattern: 'K线形态专项'
+  };
+
+  const DIFF_LABELS = {
+    full: '初级',
+    basic: '中级',
+    off: '高级'
+  };
+
+  const PERIOD_LABELS = {
+    day: '日K',
+    week: '周K',
+    month: '月K',
+    min60: '60分',
+    min30: '30分',
+    min15: '15分',
+    min5: '5分'
+  };
+
+  const INTRADAY_PERIODS = new Set(['min60', 'min30', 'min15', 'min5']);
+  const SUB5_PER_DAY = 48;
+  const STATS_KEY = 'ths_zhixing_stats_v1';
+  const THEME_KEY = 'ths_zhixing_theme_v1';
+
+  const $ = id => document.getElementById(id);
+
+  // Global Application State
+  const state = {
+    active: false,
+    settled: false,
+    levelId: null,
+    market: 'a',
+    duration: '6m',
+    fq: 'qfq',
+    mode: 'random',
+    difficulty: 'full',
+    limitPct: 10,
+    startIdx: 0,
+    step: 0,
+    sub5: SUB5_PER_DAY,
+    clock: '15:00',
+    totalSteps: 0,
+    period: 'day',
+    dailyBars: [],
+    currentBars: [],
+    revealedDates: null,
+
+    // Account & Position
+    initialCash: 500000,
+    cash: 500000,
+    shares: 0,
+    lockedShares: 0, // A-share T+1 bought today
+    lockedOnStep: -1,
+    costPrice: 0,
+    totalFee: 0,
+    startRefPrice: 0,
+    trades: [],
+
+    // Order UI
+    side: 'buy',
+    orderType: 'market',
+    ratio: 0.5
+  };
+
+  let toastTimer = null;
+  let chart = null;
+
+  // ---------- Utilities ----------
+  function fmtMoney(n) {
+    if (!Number.isFinite(n)) return '0.00';
+    return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function showToast(msg, type = 'info', ms = 2600) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast' + (type === 'error' ? ' toast-error' : type === 'ok' ? ' toast-ok' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.classList.add('hidden');
+    }, ms);
+  }
+
+  function getFeeRate(market, side) {
+    if (market === 'hk') return 0.00125;
+    return side === 'buy' ? 0.00026 : 0.00076;
+  }
+
+  function getLatestDailyBar() {
+    return state.dailyBars.length ? state.dailyBars[state.dailyBars.length - 1] : null;
+  }
+
+  function getSellableShares() {
+    if (state.market === 'hk') return state.shares;
+    const locked = state.lockedOnStep === state.step ? state.lockedShares : 0;
+    return Math.max(0, state.shares - locked);
+  }
+
+  function mapTradesToCurrentPeriod(bars) {
+    if (!state.trades.length || !bars.length) return [];
+    const isIntra = INTRADAY_PERIODS.has(state.period);
+    const mapped = [];
+
+    for (const t of state.trades) {
+      const dIdx = state.startIdx + t.step;
+      const tSub5 = t.sub5 || SUB5_PER_DAY;
+      let found = -1;
+
+      if (isIntra) {
+        found = bars.findIndex(
+          b => b.dayIdx === dIdx && (b.sub5Start ?? 1) <= tSub5 && tSub5 <= (b.sub5End ?? SUB5_PER_DAY)
+        );
+      } else {
+        found = bars.findIndex(
+          b => (b.dayStartIdx ?? b.dayIdx) <= dIdx && dIdx <= (b.dayEndIdx ?? b.dayIdx)
+        );
+      }
+
+      if (found >= 0) {
+        mapped.push({ barIdx: found, side: t.side, price: t.price });
+      }
+    }
+    return mapped;
+  }
+
+  // ---------- OHLC Info Bar Update ----------
+  function updateChartInfo(barIdx, bar, ind) {
+    if (!bar) return;
+    const pName = PERIOD_LABELS[state.period] || '日K';
+    const pct = bar.pctChg ?? 0;
+    const pctCls = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+    const sign = pct > 0 ? '+' : '';
+    const timeLabel = bar.date
+      ? bar.date
+      : (state.revealedDates && state.period === 'day' && state.revealedDates[barIdx])
+        ? state.revealedDates[barIdx]
+        : (INTRADAY_PERIODS.has(state.period) && bar.clock ? `第 ${(bar.dayIdx ?? barIdx) + 1} 日 ${bar.clock}` : '');
+    const datePart = timeLabel ? `<span style="color:var(--ths-gold)">${timeLabel}</span> · ` : '';
+
+    const turnText = bar.turnover > 0 ? `${Number(bar.turnover).toFixed(2)}%` : '--';
+    $('chart-info').innerHTML =
+      `${datePart}<strong>${pName}</strong> · ` +
+      `开 <span class="${pctCls}">${window.KlineChart.fmtPrice(bar.open)}</span> ` +
+      `高 <span class="up">${window.KlineChart.fmtPrice(bar.high)}</span> ` +
+      `低 <span class="down">${window.KlineChart.fmtPrice(bar.low)}</span> ` +
+      `收 <span class="${pctCls}">${window.KlineChart.fmtPrice(bar.close)}</span> ` +
+      `<span class="${pctCls}">${sign}${pct.toFixed(2)}%</span> · ` +
+      `量 <span class="cyan">${window.KlineChart.fmtVol(bar.vol)}</span> · ` +
+      `额 <span class="cyan">${window.KlineChart.fmtAmt(bar.amount)}</span> · ` +
+      `换 <span class="cyan">${turnText}</span>`;
+
+    // Classic Tonghuashun 远航版 MA legend values (theme-aware)
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const parts = [];
+    if ($('ma5-check').checked && ind?.ma5?.[barIdx]) {
+      parts.push(`<span style="color:${isLight ? '#222222' : '#d4d4d4'}">MA5:${window.KlineChart.fmtPrice(ind.ma5[barIdx])}</span>`);
+    }
+    if ($('ma10-check').checked && ind?.ma10?.[barIdx]) {
+      parts.push(`<span style="color:${isLight ? '#b88212' : '#d9a726'}">MA10:${window.KlineChart.fmtPrice(ind.ma10[barIdx])}</span>`);
+    }
+    if ($('ma20-check').checked && ind?.ma20?.[barIdx]) {
+      parts.push(`<span style="color:${isLight ? '#b53bc9' : '#c458d6'}">MA20:${window.KlineChart.fmtPrice(ind.ma20[barIdx])}</span>`);
+    }
+    if ($('ma60-check').checked && ind?.ma60?.[barIdx]) {
+      parts.push(`<span style="color:${isLight ? '#13a14b' : '#24b562'}">MA60:${window.KlineChart.fmtPrice(ind.ma60[barIdx])}</span>`);
+    }
+    $('ma-legend').innerHTML = parts.join('');
+  }
+
+  // ---------- Account & Order UI Refresh ----------
+  function refreshAccountUI() {
+    const latest = getLatestDailyBar();
+    const price = latest ? latest.close : 0;
+    const mv = state.shares * price;
+    const total = state.cash + mv;
+    const pnl = total - state.initialCash;
+    const pnlPct = state.initialCash > 0 ? (pnl / state.initialCash) * 100 : 0;
+
+    $('val-total').textContent = fmtMoney(total);
+    $('val-cash').textContent = fmtMoney(state.cash);
+    $('val-mv').textContent = fmtMoney(mv);
+
+    const pnlEl = $('val-pnl');
+    const sign = pnl > 0 ? '+' : '';
+    pnlEl.textContent = `${sign}${fmtMoney(pnl)} (${sign}${pnlPct.toFixed(2)}%)`;
+    pnlEl.className = 'acct-val num ' + (pnl > 0.005 ? 'up' : pnl < -0.005 ? 'down' : 'flat');
+
+    if (state.shares > 0) {
+      const sellable = getSellableShares();
+      $('pos-info').textContent =
+        `持仓 ${state.shares} 股 · 可卖 ${sellable} 股 · 成本 ${window.KlineChart.fmtPrice(state.costPrice)} · 现价 ${window.KlineChart.fmtPrice(price)}`;
+    } else {
+      $('pos-info').textContent = '未持仓';
+    }
+
+    $('order-price-tag').textContent = latest ? `现价 ${window.KlineChart.fmtPrice(price)}` : '现价 --';
+    refreshOrderEstimate();
+  }
+
+  function computeOrderPreview() {
+    const latest = getLatestDailyBar();
+    const mktPrice = latest ? latest.close : 0;
+    const execPrice = state.orderType === 'limit' ? (parseFloat($('inp-price').value) || mktPrice) : mktPrice;
+    const feeRate = getFeeRate(state.market, state.side);
+
+    if (!latest || execPrice <= 0) {
+      return { shares: 0, amount: 0, fee: 0, execPrice: 0, mktPrice: 0 };
+    }
+
+    let shares = 0;
+    if (state.side === 'buy') {
+      const budget = state.cash * state.ratio;
+      const maxAffordable = Math.floor(budget / (execPrice * (1 + feeRate)) / 100) * 100;
+      shares = Math.max(0, maxAffordable);
+    } else {
+      const sellable = getSellableShares();
+      if (state.ratio >= 0.999) {
+        shares = sellable;
+      } else {
+        shares = Math.floor((sellable * state.ratio) / 100) * 100;
+        if (shares === 0 && sellable >= 100) shares = 100;
+      }
+    }
+
+    const amount = shares * execPrice;
+    const fee = amount * feeRate;
+    return { shares, amount, fee, execPrice, mktPrice };
+  }
+
+  function refreshOrderEstimate() {
+    const { shares, amount, fee } = computeOrderPreview();
+    $('est-fee').textContent = `预计 ${shares} 股 · 金额 ${fmtMoney(amount)} · 手续费 ${fmtMoney(fee)}`;
+
+    // Every timeframe (日/周/月/60/30/15/5分) is synchronized and tradeable!
+    const canTrade = state.active && !state.settled && state.step >= 1;
+    const atEnd = state.step >= state.totalSteps && state.sub5 >= SUB5_PER_DAY;
+    const submitBtn = $('btn-submit');
+    submitBtn.disabled = !canTrade;
+    submitBtn.textContent = state.side === 'buy' ? '确认买入' : '确认卖出';
+    submitBtn.className = 'btn-submit ' + (state.side === 'buy' ? 'btn-buy-exec' : 'btn-sell-exec');
+
+    const nextBtn = $('btn-next');
+    nextBtn.disabled = !state.active || state.settled || atEnd;
+    nextBtn.textContent = state.active ? `下一根 ▶ (${PERIOD_LABELS[state.period]})` : '下一根 ▶';
+
+    $('m-btn-buy').disabled = !canTrade;
+    $('m-btn-sell').disabled = !canTrade;
+    $('m-btn-next').disabled = nextBtn.disabled;
+  }
+
+  function updatePlayPosUI() {
+    if (!state.active) {
+      $('kline-pos').textContent = '第 0 / 0 日 · 15:00';
+      return;
+    }
+
+    $('kline-pos').textContent = `第 ${state.step} / ${state.totalSteps} 日 · ${state.clock}`;
+    refreshOrderEstimate();
+  }
+
+  // ---------- API & Level Lifecycle ----------
+  async function startLevel() {
+    const btn = $('btn-start');
+    btn.disabled = true;
+    btn.textContent = '正在抽取行情切片…';
+
+    const market = $('sel-market').value;
+    const initialCash = Math.max(10000, parseFloat($('inp-cash').value) || 500000);
+    const duration = $('sel-duration').value;
+    const fq = $('sel-fq').value;
+    const mode = $('sel-mode').value;
+    const difficulty = $('sel-difficulty').value;
+
+    try {
+      const resp = await fetch('/api/level/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ market, initialCash, duration, fq, mode, difficulty })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || '开局失败');
+
+      // Reset state
+      state.active = true;
+      state.settled = false;
+      state.levelId = data.levelId;
+      state.market = data.market;
+      state.duration = data.duration;
+      state.fq = data.fq;
+      state.mode = data.mode;
+      state.difficulty = data.difficulty;
+      state.limitPct = data.limitPct;
+      state.startIdx = data.startIdx;
+      state.step = 0;
+      state.sub5 = data.sub5 || SUB5_PER_DAY;
+      state.clock = data.clock || '15:00';
+      state.totalSteps = data.totalSteps;
+      state.period = 'day';
+      state.dailyBars = data.dailyBars || data.bars;
+      state.currentBars = data.bars;
+      state.revealedDates = null;
+
+      state.initialCash = initialCash;
+      state.cash = initialCash;
+      state.shares = 0;
+      state.lockedShares = 0;
+      state.lockedOnStep = -1;
+      state.costPrice = 0;
+      state.totalFee = 0;
+      state.trades = [];
+      state.startRefPrice = data.bars[data.bars.length - 1]?.close || 1;
+
+      // Apply difficulty preset to standard indicator checkboxes
+      if (difficulty === 'full') {
+        $('ma5-check').checked = true;
+        $('ma10-check').checked = true;
+        $('ma20-check').checked = true;
+        $('gap-check').checked = true;
+        $('limit-check').checked = true;
+      } else if (difficulty === 'basic') {
+        $('ma5-check').checked = true;
+        $('ma10-check').checked = true;
+        $('ma20-check').checked = true;
+        $('gap-check').checked = false;
+        $('limit-check').checked = false;
+      } else {
+        $('ma5-check').checked = false;
+        $('ma10-check').checked = false;
+        $('ma20-check').checked = false;
+        $('ma60-check').checked = false;
+        $('boll-check').checked = false;
+        $('gap-check').checked = false;
+        $('limit-check').checked = false;
+      }
+      syncChartOptions();
+
+      // Special mode: sellwave (主升浪全程 — starts fully invested before takeoff!)
+      if (mode === 'sellwave' && state.startRefPrice > 0) {
+        const feeRate = getFeeRate(market, 'buy');
+        const lots = Math.floor(initialCash / (state.startRefPrice * (1 + feeRate)) / 100) * 100;
+        if (lots >= 100) {
+          const amt = lots * state.startRefPrice;
+          const fee = amt * feeRate;
+          state.shares = lots;
+          state.costPrice = state.startRefPrice;
+          state.cash = Math.max(0, initialCash - amt - fee);
+          state.totalFee += fee;
+          // Initial position is unlocked (acquired prior to start)
+          state.lockedShares = 0;
+          state.lockedOnStep = -1;
+          showToast(
+            `已在主升浪启动前满仓 ${(initialCash / 10000).toFixed(0)}w，全程可买卖；开局满仓没钱买，卖出后才可买`,
+            'ok',
+            4500
+          );
+        }
+      } else {
+        showToast('开局成功！点击「下一根 ▶」或按空格推进第 1 根K线后即可下单', 'info', 3000);
+      }
+
+      // Top bar badges & cards
+      const mBadge = $('market-badge');
+      mBadge.textContent = market === 'hk' ? '港股' : 'A股';
+      mBadge.className = 'ths-badge ' + (market === 'hk' ? 'badge-hk' : 'badge-a');
+      $('diff-badge').textContent = `${DIFF_LABELS[difficulty]} · ${MODE_LABELS[mode]}`;
+      $('rule-tag').textContent = market === 'hk' ? '港股 T+0 · 无涨跌停' : `A股 T+1 · ${state.limitPct || 10}%涨跌停`;
+
+      $('setup-card').classList.add('hidden');
+      $('result-card').classList.add('hidden');
+      $('trade-card').classList.remove('hidden');
+      $('empty-overlay').classList.add('hidden');
+
+      // Enable period tabs & select 日K
+      document.querySelectorAll('.period-tab').forEach(tab => {
+        tab.disabled = false;
+        tab.classList.toggle('active', tab.dataset.period === 'day');
+      });
+
+      // Set limit price placeholder to current price
+      $('inp-price').value = state.startRefPrice.toFixed(2);
+
+      // Render chart
+      chart.clearDrawings();
+      chart.zoomReset();
+      chart.setData(state.currentBars, state.limitPct, 'day', mapTradesToCurrentPeriod(state.currentBars), state.shares > 0 ? state.costPrice : null, null);
+      refreshAccountUI();
+      updatePlayPosUI();
+    } catch (err) {
+      showToast('开局失败：' + err.message, 'error', 3500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '开始本关';
+    }
+  }
+
+  async function fetchPeriodSnapshot(period, step, sub5) {
+    const resp = await fetch(`/api/level/${state.levelId}/kline?period=${period}&step=${step}&sub5=${sub5}`);
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || '周期数据加载失败');
+    return data;
+  }
+
+  async function switchPeriod(period) {
+    if (!state.active || period === state.period) return;
+    try {
+      const snap = await fetchPeriodSnapshot(period, state.step, state.sub5);
+      state.period = period;
+      state.currentBars = snap.bars;
+      if (snap.dailyBars) state.dailyBars = snap.dailyBars;
+      state.clock = snap.clock || state.clock;
+
+      document.querySelectorAll('.period-tab').forEach(tab => {
+        tab.classList.toggle('active', tab.dataset.period === period);
+      });
+
+      const dates = period === 'day' ? state.revealedDates : null;
+      chart.setData(snap.bars, state.limitPct, period, mapTradesToCurrentPeriod(snap.bars), state.shares > 0 ? state.costPrice : null, dates);
+      refreshAccountUI();
+      updatePlayPosUI();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function nextBar() {
+    if (!state.active || state.settled) return;
+    if (state.step >= state.totalSteps && state.sub5 >= SUB5_PER_DAY) {
+      await settleLevel();
+      return;
+    }
+
+    try {
+      const resp = await fetch(`/api/level/${state.levelId}/advance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          period: state.period,
+          step: state.step,
+          sub5: state.sub5
+        })
+      });
+      const snap = await resp.json();
+      if (!resp.ok) throw new Error(snap.error || '推进失败');
+
+      state.step = snap.step;
+      state.sub5 = snap.sub5;
+      state.clock = snap.clock || '15:00';
+      state.dailyBars = snap.dailyBars;
+      state.currentBars = snap.bars;
+
+      // Unlock A-share T+1 shares once we enter a new trading day
+      if (state.lockedOnStep < state.step) {
+        state.lockedShares = 0;
+        state.lockedOnStep = -1;
+      }
+
+      const latest = getLatestDailyBar();
+      if (latest && state.orderType === 'market') {
+        $('inp-price').value = latest.close.toFixed(2);
+      }
+
+      chart.setData(
+        state.currentBars,
+        state.limitPct,
+        state.period,
+        mapTradesToCurrentPeriod(state.currentBars),
+        state.shares > 0 ? state.costPrice : null,
+        state.period === 'day' ? state.revealedDates : null
+      );
+      refreshAccountUI();
+      updatePlayPosUI();
+
+      if (snap.atEnd) {
+        showToast('已到达本关最后一根K线，可进行最后操作或点击「结算本关」', 'info', 3000);
+      }
+    } catch (err) {
+      showToast('推进失败：' + err.message, 'error');
+    }
+  }
+
+  // ---------- Trading Execution ----------
+  function executeOrder() {
+    if (!state.active || state.settled || state.step < 1) return;
+
+    const latest = getLatestDailyBar();
+    if (!latest) return;
+    const mktPrice = latest.close;
+
+    // Limit order validation (immediate-or-fail against current market price)
+    if (state.orderType === 'limit') {
+      const lim = parseFloat($('inp-price').value);
+      if (!Number.isFinite(lim) || lim <= 0) {
+        showToast('请输入有效的委托价格', 'error');
+        return;
+      }
+      if (state.side === 'buy' && lim < mktPrice) {
+        showToast(`限价 ${lim.toFixed(2)} 低于市价 ${mktPrice.toFixed(2)}，未能成交`, 'error');
+        return;
+      }
+      if (state.side === 'sell' && lim > mktPrice) {
+        showToast(`限价 ${lim.toFixed(2)} 高于市价 ${mktPrice.toFixed(2)}，未能成交`, 'error');
+        return;
+      }
+    }
+
+    const feeRate = getFeeRate(state.market, state.side);
+    const execPrice = mktPrice;
+
+    // Compute MA20 relation for objective trend review
+    const dailyInd = window.Indicators.computeAll(state.dailyBars, state.limitPct);
+    const curBarIdx = state.dailyBars.length - 1;
+    const ma20 = dailyInd.ma20[curBarIdx] || execPrice;
+    const distMa20Pct = ma20 > 0 ? ((execPrice - ma20) / ma20) * 100 : 0;
+
+    if (state.side === 'buy') {
+      const budget = state.cash * state.ratio;
+      const shares = Math.floor(budget / (execPrice * (1 + feeRate)) / 100) * 100;
+      if (shares < 100) {
+        showToast('可用资金不足买入 1 手（100股）', 'error');
+        return;
+      }
+      const amt = shares * execPrice;
+      const fee = amt * feeRate;
+      const newTotalShares = state.shares + shares;
+      const newCost = (state.shares * state.costPrice + amt + fee) / newTotalShares;
+
+      state.cash -= (amt + fee);
+      state.shares = newTotalShares;
+      state.costPrice = newCost;
+      state.totalFee += fee;
+
+      if (state.market === 'a') {
+        state.lockedShares = (state.lockedOnStep === state.step ? state.lockedShares : 0) + shares;
+        state.lockedOnStep = state.step;
+      }
+
+      state.trades.push({
+        step: state.step,
+        sub5: state.sub5,
+        clock: state.clock,
+        barIdx: curBarIdx,
+        side: 'buy',
+        shares,
+        price: execPrice,
+        amount: amt,
+        fee,
+        ma20,
+        distMa20Pct
+      });
+
+      showToast(`买入成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}`, 'ok');
+    } else {
+      const sellable = getSellableShares();
+      if (sellable <= 0) {
+        const msg = state.shares > 0 && state.market === 'a'
+          ? 'A股 T+1 限制：当日买入股份次日方可卖出'
+          : '当前无可用持仓可卖';
+        showToast(msg, 'error');
+        return;
+      }
+
+      let shares = state.ratio >= 0.999 ? sellable : Math.floor((sellable * state.ratio) / 100) * 100;
+      if (shares === 0 && sellable >= 100) shares = 100;
+      if (shares > sellable) shares = sellable;
+
+      const amt = shares * execPrice;
+      const fee = amt * feeRate;
+
+      state.cash += (amt - fee);
+      state.shares -= shares;
+      state.totalFee += fee;
+      if (state.shares === 0) state.costPrice = 0;
+
+      state.trades.push({
+        step: state.step,
+        sub5: state.sub5,
+        clock: state.clock,
+        barIdx: curBarIdx,
+        side: 'sell',
+        shares,
+        price: execPrice,
+        amount: amt,
+        fee,
+        ma20,
+        distMa20Pct
+      });
+
+      showToast(`卖出成交（${PERIOD_LABELS[state.period]} ${state.clock}）：${shares} 股 @ ${window.KlineChart.fmtPrice(execPrice)}`, 'ok');
+    }
+
+    chart.setData(
+      state.currentBars,
+      state.limitPct,
+      state.period,
+      mapTradesToCurrentPeriod(state.currentBars),
+      state.shares > 0 ? state.costPrice : null,
+      state.period === 'day' ? state.revealedDates : null
+    );
+    refreshAccountUI();
+  }
+
+  // ---------- Settlement & Technical Review ----------
+  async function settleLevel() {
+    if (!state.active || state.settled) return;
+    state.settled = true;
+
+    try {
+      const resp = await fetch(`/api/level/${state.levelId}/settle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step: state.step })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || '结算失败');
+
+      const latest = getLatestDailyBar();
+      const endPrice = latest ? latest.close : state.startRefPrice;
+      const finalTotal = state.cash + state.shares * endPrice;
+      const pnl = finalTotal - state.initialCash;
+      const retPct = state.initialCash > 0 ? (pnl / state.initialCash) * 100 : 0;
+      const holdRetPct = state.startRefPrice > 0 ? ((endPrice - state.startRefPrice) / state.startRefPrice) * 100 : 0;
+
+      const pnlCls = pnl > 0.005 ? 'up' : pnl < -0.005 ? 'down' : 'flat';
+      const sign = pnl > 0 ? '+' : '';
+
+      // 1. Financial summary
+      $('result-body').innerHTML = `
+        <div class="res-cell"><div class="res-k">起始资金</div><div class="res-v num">${fmtMoney(state.initialCash)}</div></div>
+        <div class="res-cell"><div class="res-k">最终总资产</div><div class="res-v num">${fmtMoney(finalTotal)}</div></div>
+        <div class="res-cell"><div class="res-k">剩余持仓</div><div class="res-v num">${state.shares} 股</div></div>
+        <div class="res-cell"><div class="res-k">累计手续费</div><div class="res-v num">${fmtMoney(state.totalFee)}</div></div>
+        <div class="res-cell span-2">
+          <div class="res-k">本关盈亏</div>
+          <div class="res-v num ${pnlCls}">${sign}${fmtMoney(pnl)}（${sign}${retPct.toFixed(2)}%）</div>
+        </div>
+      `;
+
+      // 2. Market shape
+      $('review-shape').textContent = `本段行情形态：${data.shape}`;
+
+      // 3. Benchmark compare
+      const beat = retPct >= holdRetPct;
+      const uSign = retPct >= 0 ? '+' : '';
+      const hSign = holdRetPct >= 0 ? '+' : '';
+      $('review-compare').innerHTML = `
+        <div>你的操作收益：<strong class="num ${retPct >= 0 ? 'up' : 'down'}">${uSign}${retPct.toFixed(2)}%</strong></div>
+        <div>起点买入持有不动：<strong class="num ${holdRetPct >= 0 ? 'up' : 'down'}">${hSign}${holdRetPct.toFixed(2)}%</strong></div>
+        <div style="margin-top:4px;font-weight:700;color:${beat ? 'var(--down-color)' : '#ff9800'}">
+          ${beat ? '✅ 你的操作跑赢了「躺平持有」' : '⚠️ 本关收益跑输「躺平持有」，可复盘仓位与卖点节奏'}
+        </div>
+      `;
+
+      // 4. MA20 trend execution review
+      const buys = state.trades.filter(t => t.side === 'buy');
+      const sells = state.trades.filter(t => t.side === 'sell');
+      let compliantBuys = 0;
+      let violationBuys = 0;
+
+      if (buys.length === 0) {
+        $('review-decisions').innerHTML =
+          state.mode === 'sellwave'
+            ? '<div class="dec-row">主升浪开局满仓，本关未新增买入操作。</div>'
+            : '<div class="dec-row">本关全程空仓观望，未执行买入操作。</div>';
+      } else {
+        const rows = buys.map(b => {
+          const dist = b.distMa20Pct ?? 0;
+          const ok = dist >= -1.5;
+          if (ok) compliantBuys++;
+          else violationBuys++;
+          const dSign = dist >= 0 ? '+' : '';
+          const tag = ok
+            ? '<span style="color:#00e5ff">顺势右侧</span>'
+            : '<span style="color:#ff6b6b">逆势左侧</span>';
+          return `<div class="dec-row num">买入 ${window.KlineChart.fmtPrice(b.price)} · MA20${dist >= 0 ? '上方' : '下方'} ${dSign}${dist.toFixed(1)}% · ${tag}</div>`;
+        });
+        rows.push(`<div class="dec-summary">共 ${buys.length} 笔买入，${compliantBuys} 笔顺势右侧入场</div>`);
+        $('review-decisions').innerHTML = rows.join('');
+      }
+
+      // 5. Objective technical review
+      const bullets = [];
+      if (retPct > 5) {
+        bullets.push(`本关盈利 ${retPct.toFixed(2)}%，${beat ? '成功跑赢基准，波段把握与执行力出色。' : '虽有盈利但低于持有不动，上升趋势段可适当放宽止盈。'}`);
+      } else if (retPct < -5) {
+        bullets.push(`本关回撤 ${Math.abs(retPct).toFixed(2)}%，建议复盘止损纪律，跌破关键支撑或均线时及时控制仓位。`);
+      } else {
+        bullets.push(`本关整体盈亏平衡（${uSign}${retPct.toFixed(2)}%），有效控制了大回撤，可继续打磨买点节奏。`);
+      }
+
+      if (buys.length > 0 && violationBuys === 0) {
+        bullets.push('✅ 所有买入均位于 MA20 均线趋势右侧，未在下跌通道中盲目抄底。');
+      } else if (violationBuys > 0) {
+        bullets.push(`⚠️ 存在 ${violationBuys} 笔 MA20 均线下方逆势抄底操作，下跌趋势企稳前建议控制试错仓位。`);
+      }
+
+      const reviewBars = data.reviewBars || [];
+      let soldEarly = false;
+      for (const s of sells) {
+        if ((s.distMa20Pct ?? 0) > 0.5) {
+          const rIdx = data.reviewPlayStartOffset + s.step;
+          const futureSlice = reviewBars.slice(rIdx + 1, Math.min(reviewBars.length, rIdx + 20));
+          const maxAfter = futureSlice.length ? Math.max(...futureSlice.map(x => x.high)) : s.price;
+          if (maxAfter > s.price * 1.09) {
+            soldEarly = true;
+            break;
+          }
+        }
+      }
+      if (soldEarly) {
+        bullets.push('⚠️ 上升趋势未破位前提前离场，后续行情继续加速，后续可尝试分批止盈或移动止损锁利。');
+      }
+
+      if (state.trades.length === 0 && state.mode !== 'sellwave') {
+        bullets.push('本关保持高度克制，空仓规避了不确定波动；在形态突破或放量转强时可尝试分批建仓。');
+      } else if (state.trades.length > Math.max(8, state.step / 8)) {
+        bullets.push(`本关共交易 ${state.trades.length} 笔，频率偏高（累计手续费 ${fmtMoney(state.totalFee)}），减少无效换手可提升净收益。`);
+      } else {
+        bullets.push(`交易节奏克制（共 ${state.trades.length} 笔，手续费 ${fmtMoney(state.totalFee)}），继续保持耐心等待高胜率形态。`);
+      }
+
+      $('review-comment').innerHTML = `<ul>${bullets.map(x => `<li>${x}</li>`).join('')}</ul>`;
+
+      // Show result card & render review mini-chart
+      $('trade-card').classList.add('hidden');
+      $('result-card').classList.remove('hidden');
+      $('reveal-result').classList.add('hidden');
+      $('btn-reveal').disabled = false;
+      $('btn-reveal').textContent = '揭晓真实名称';
+
+      requestAnimationFrame(() => {
+        window.KlineChart.renderReviewChart(
+          $('review-chart'),
+          reviewBars,
+          data.reviewSettleOffset,
+          state.trades,
+          data.reviewPlayStartOffset
+        );
+      });
+
+      // Persist stats
+      recordRoundStats({
+        retPct,
+        trades: state.trades.length,
+        buys: buys.length,
+        violations: violationBuys,
+        ts: Date.now()
+      });
+
+      refreshOrderEstimate();
+      updatePlayPosUI();
+    } catch (err) {
+      state.settled = false;
+      showToast('结算失败：' + err.message, 'error');
+    }
+  }
+
+  async function revealStock() {
+    if (!state.levelId) return;
+    try {
+      const resp = await fetch(`/api/level/${state.levelId}/reveal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step: state.step })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || '揭晓失败');
+
+      const mktName = data.market === 'hk' ? '港股' : 'A股';
+      const el = $('reveal-result');
+      el.innerHTML =
+        `真实名称：<strong>${data.name}</strong>（${data.code} · ${mktName}）` +
+        `<div style="font-size:11.5px;font-weight:400;color:var(--text-dim);margin-top:2px;">训练区间：${data.startDate} 至 ${data.endDate}${data.synthetic ? '（本地模拟样本）' : ''}</div>`;
+      el.classList.remove('hidden');
+      $('btn-reveal').disabled = true;
+      $('btn-reveal').textContent = '已揭晓';
+
+      // Unlock dates on main chart
+      state.revealedDates = data.dates || null;
+      if (state.period === 'day') {
+        chart.setData(
+          state.currentBars,
+          state.limitPct,
+          state.period,
+          mapTradesToCurrentPeriod(state.currentBars),
+          state.shares > 0 ? state.costPrice : null,
+          state.revealedDates
+        );
+      }
+    } catch (err) {
+      showToast('揭晓失败：' + err.message, 'error');
+    }
+  }
+
+  function resetToSetup() {
+    state.active = false;
+    state.settled = false;
+    state.levelId = null;
+    state.revealedDates = null;
+    $('result-card').classList.add('hidden');
+    $('trade-card').classList.add('hidden');
+    $('setup-card').classList.remove('hidden');
+    $('market-badge').textContent = '未开局';
+    $('market-badge').className = 'ths-badge badge-neutral';
+    $('diff-badge').textContent = '未选关';
+    document.querySelectorAll('.period-tab').forEach(tab => (tab.disabled = true));
+    updatePlayPosUI();
+  }
+
+  // ---------- Persistent Stats ----------
+  function loadStats() {
+    try {
+      const raw = localStorage.getItem(STATS_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function recordRoundStats(entry) {
+    const hist = loadStats();
+    hist.push(entry);
+    const trimmed = hist.slice(-100);
+    try {
+      localStorage.setItem(STATS_KEY, JSON.stringify(trimmed));
+    } catch {
+      // ignore storage quota
+    }
+    renderStatsUI();
+  }
+
+  function renderStatsUI() {
+    const hist = loadStats();
+    const n = hist.length;
+    $('s-count').textContent = String(n);
+    $('stats-count-tag').textContent = n ? `近 ${n} 关` : '本地记录';
+
+    if (n === 0) {
+      $('s-win').textContent = '0%';
+      $('s-avg').textContent = '0.0%';
+      $('s-total').textContent = '0.0%';
+      $('stats-diag').textContent = '完成首关后将生成纪律诊断与净值曲线。';
+      window.KlineChart.renderStatsCurve($('stats-curve'), []);
+      return;
+    }
+
+    const wins = hist.filter(r => r.retPct > 0).length;
+    const winRate = (wins / n) * 100;
+    const totalRet = hist.reduce((s, r) => s + r.retPct, 0);
+    const avgRet = totalRet / n;
+    const avgTrades = hist.reduce((s, r) => s + (r.trades || 0), 0) / n;
+    const totalBuys = hist.reduce((s, r) => s + (r.buys || 0), 0);
+    const totalViol = hist.reduce((s, r) => s + (r.violations || 0), 0);
+    const violRate = totalBuys > 0 ? (totalViol / totalBuys) * 100 : 0;
+
+    $('s-win').textContent = `${winRate.toFixed(0)}%`;
+    const avgEl = $('s-avg');
+    avgEl.textContent = `${avgRet >= 0 ? '+' : ''}${avgRet.toFixed(1)}%`;
+    avgEl.className = 'stat-val num ' + (avgRet > 0 ? 'up' : avgRet < 0 ? 'down' : 'flat');
+
+    const totEl = $('s-total');
+    totEl.textContent = `${totalRet >= 0 ? '+' : ''}${totalRet.toFixed(1)}%`;
+    totEl.className = 'stat-val num ' + (totalRet > 0 ? 'up' : totalRet < 0 ? 'down' : 'flat');
+
+    let advice = '保持顺势交易纪律，结合量价形态耐心等待高确定性买点。';
+    if (winRate >= 50 && violRate <= 15) {
+      advice = '胜率稳定且顺势执行度高，交易系统正在形成正向复利。';
+    } else if (violRate > 30) {
+      advice = '逆势左侧买入比例偏高，建议减少抄底，等待均线趋势企稳。';
+    } else if (avgRet < 0) {
+      advice = '整体收益偏弱，重点复盘止损执行力与趋势持仓耐心。';
+    }
+
+    $('stats-diag').textContent =
+      `平均 ${avgTrades.toFixed(1)} 笔/关 · 顺势买点率 ${(100 - violRate).toFixed(0)}% · ${advice}`;
+
+    window.KlineChart.renderStatsCurve($('stats-curve'), hist);
+  }
+
+  // ---------- Indicator & Controls Sync ----------
+  function syncChartOptions() {
+    if (!chart) return;
+    chart.setOptions({
+      ma5: $('ma5-check').checked,
+      ma10: $('ma10-check').checked,
+      ma20: $('ma20-check').checked,
+      ma60: $('ma60-check').checked,
+      boll: $('boll-check').checked,
+      gap: $('gap-check').checked,
+      colorblind: false,
+      limit: $('limit-check').checked,
+      difficulty: state.difficulty
+    });
+  }
+
+  function syncDrawButtons(mode) {
+    $('btn-draw-hline').classList.toggle('active', mode === 'hline');
+    $('btn-draw-tline').classList.toggle('active', mode === 'tline');
+    $('btn-draw-ray').classList.toggle('active', mode === 'ray');
+    $('btn-draw-measure').classList.toggle('active', mode === 'measure');
+  }
+
+  const DRAW_TYPE_LABELS = {
+    hline: '水平线',
+    tline: '趋势线',
+    ray: '射线',
+    measure: '度量目标'
+  };
+
+  function updateFloatingDrawBar(detail) {
+    const bar = $('draw-float-bar');
+    if (!detail || !detail.drawing) {
+      bar.classList.add('hidden');
+      return;
+    }
+
+    const d = detail.drawing;
+    $('dfb-type').textContent = DRAW_TYPE_LABELS[d.type] || '画线';
+
+    // Color swatches active state
+    document.querySelectorAll('#dfb-colors .dfb-color').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.color.toLowerCase() === (d.color || '').toLowerCase());
+    });
+
+    // Width / style / lock button labels
+    const lw = d.lineWidth || 1.5;
+    $('dfb-width').textContent = lw <= 1.1 ? '细线' : lw <= 1.8 ? '中线' : '粗线';
+    $('dfb-style').textContent = d.dashed ? '虚线' : '实线';
+    $('dfb-lock').textContent = d.locked ? '已锁' : '锁定';
+    $('dfb-lock').classList.toggle('active', !!d.locked);
+
+    bar.classList.remove('hidden');
+
+    // Clamp floating bar inside main-chart-wrap
+    const barW = bar.offsetWidth || 310;
+    const barH = bar.offsetHeight || 30;
+    const plotW = detail.plotW || 600;
+    const plotH = detail.plotH || 300;
+    const left = Math.max(8, Math.min(plotW - barW - 8, detail.x - barW / 2));
+    let top = detail.y - barH - 12;
+    if (top < 8) top = Math.min(plotH - barH - 8, detail.y + 14);
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    $('btn-theme').textContent = theme === 'dark' ? '浅色版' : '经典黑';
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+    if (chart) {
+      chart.render();
+      if (state.currentBars.length) {
+        updateChartInfo(state.currentBars.length - 1, state.currentBars[state.currentBars.length - 1], chart.ind);
+      }
+    }
+    renderStatsUI();
+  }
+
+  function toggleFullscreen() {
+    const panel = $('chart-panel');
+    panel.classList.toggle('is-fullscreen');
+    $('btn-fullscreen').classList.toggle('active', panel.classList.contains('is-fullscreen'));
+    requestAnimationFrame(() => chart.resize());
+  }
+
+  // ---------- Event Binding ----------
+  function bindEvents() {
+    // Theme switch
+    $('btn-theme').addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+
+    // Start / Next / Settle / Reveal / Again
+    $('btn-start').addEventListener('click', startLevel);
+    $('btn-next').addEventListener('click', nextBar);
+    $('btn-submit').addEventListener('click', executeOrder);
+    $('btn-settle').addEventListener('click', settleLevel);
+    $('btn-reveal').addEventListener('click', revealStock);
+    $('btn-again').addEventListener('click', resetToSetup);
+
+    // Period tabs
+    document.querySelectorAll('.period-tab').forEach(tab => {
+      tab.addEventListener('click', () => switchPeriod(tab.dataset.period));
+    });
+
+    // Zoom & Draw & Fullscreen
+    $('btn-zoom-in').addEventListener('click', () => chart.zoomIn());
+    $('btn-zoom-out').addEventListener('click', () => chart.zoomOut());
+    $('btn-zoom-reset').addEventListener('click', () => chart.zoomReset());
+
+    $('btn-draw-hline').addEventListener('click', () => {
+      const m = chart.setDrawMode('hline');
+      syncDrawButtons(m);
+      if (m) showToast('水平线：点击主图任意位置放置（支持自动吸附与跨周期同步）', 'info', 2200);
+    });
+    $('btn-draw-tline').addEventListener('click', () => {
+      const m = chart.setDrawMode('tline');
+      syncDrawButtons(m);
+      if (m) showToast('趋势线：依次点击起点与终点（跨周期同步）', 'info', 2200);
+    });
+    $('btn-draw-ray').addEventListener('click', () => {
+      const m = chart.setDrawMode('ray');
+      syncDrawButtons(m);
+      if (m) showToast('射线：依次点击起点与方向点，向右无限延伸（跨周期同步）', 'info', 2400);
+    });
+    $('btn-draw-measure').addEventListener('click', () => {
+      const m = chart.setDrawMode('measure');
+      syncDrawButtons(m);
+      if (m) showToast('度量目标线：依次点击 3 个点（1.波段起点A → 2.终点B → 3.起涨回调点C）', 'info', 3200);
+    });
+    $('btn-draw-magnet').addEventListener('click', () => {
+      const on = chart.setMagnet(!chart.magnetEnabled);
+      $('btn-draw-magnet').classList.toggle('active', on);
+      showToast(on ? '已开启 K 线高低开收自动吸附' : '已关闭自动吸附（自由定位）', 'info', 1600);
+    });
+    $('btn-draw-clear').addEventListener('click', () => {
+      chart.clearDrawings();
+      showToast('已清除全部跨周期画线', 'info', 1600);
+    });
+    $('btn-fullscreen').addEventListener('click', toggleFullscreen);
+    window.addEventListener('chart-drawmode-change', e => syncDrawButtons(e.detail));
+    window.addEventListener('chart-selection-change', e => updateFloatingDrawBar(e.detail));
+    window.addEventListener('chart-draw-step', e => {
+      const { mode, step } = e.detail || {};
+      if (mode === 'measure') {
+        if (step === 1) showToast('度量目标线：已选起点 A，请点击波段终点 B', 'info', 2200);
+        else if (step === 2) showToast('度量目标线：已选终点 B，请点击起涨/回调点 C 生成目标位', 'info', 2400);
+      }
+    });
+
+    // Floating drawing toolbar actions
+    $('draw-float-bar').addEventListener('mousedown', e => e.stopPropagation());
+    document.querySelectorAll('#dfb-colors .dfb-color').forEach(btn => {
+      btn.addEventListener('click', () => {
+        chart.updateSelectedDrawing({ color: btn.dataset.color });
+      });
+    });
+    $('dfb-width').addEventListener('click', () => {
+      const cur = chart.getSelectedDrawing();
+      if (!cur) return;
+      const w = cur.lineWidth || 1.5;
+      const next = w <= 1.1 ? 1.5 : w <= 1.8 ? 2.5 : 1.0;
+      chart.updateSelectedDrawing({ lineWidth: next });
+    });
+    $('dfb-style').addEventListener('click', () => {
+      const cur = chart.getSelectedDrawing();
+      if (!cur) return;
+      chart.updateSelectedDrawing({ dashed: !cur.dashed });
+    });
+    $('dfb-lock').addEventListener('click', () => {
+      const cur = chart.getSelectedDrawing();
+      if (!cur) return;
+      const locked = !cur.locked;
+      chart.updateSelectedDrawing({ locked });
+      showToast(locked ? '已锁定画线位置' : '已解锁画线，可拖拽上下移动', 'info', 1500);
+    });
+    $('dfb-delete').addEventListener('click', () => {
+      if (chart.deleteSelectedDrawing()) {
+        showToast('已删除选中画线', 'info', 1400);
+      }
+    });
+
+    // Main overlay checkboxes (no colorblind mode)
+    ['ma5-check', 'ma10-check', 'ma20-check', 'ma60-check', 'boll-check', 'gap-check', 'limit-check']
+      .forEach(id => $(id).addEventListener('change', syncChartOptions));
+
+    // Dual subchart buttons
+    document.querySelectorAll('.sub-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const slot = btn.dataset.slot;
+        const ind = btn.dataset.ind;
+        const group = slot === '1' ? $('grp-sub1') : $('grp-sub2');
+        group.querySelectorAll('.sub-btn').forEach(b => b.classList.toggle('active', b === btn));
+        chart.setOptions(slot === '1' ? { sub1: ind } : { sub2: ind });
+      });
+    });
+
+    // Trade controls: Buy / Sell side tabs
+    const setSide = side => {
+      state.side = side;
+      $('tab-buy').classList.toggle('active', side === 'buy');
+      $('tab-sell').classList.toggle('active', side === 'sell');
+      refreshOrderEstimate();
+    };
+    $('tab-buy').addEventListener('click', () => setSide('buy'));
+    $('tab-sell').addEventListener('click', () => setSide('sell'));
+
+    // Order type radios
+    document.querySelectorAll('input[name="order-type"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        state.orderType = radio.value;
+        $('limit-price-field').classList.toggle('hidden', state.orderType !== 'limit');
+        if (state.orderType === 'limit') {
+          const latest = getLatestDailyBar();
+          if (latest && !$('inp-price').value) $('inp-price').value = latest.close.toFixed(2);
+        }
+        refreshOrderEstimate();
+      });
+    });
+    $('inp-price').addEventListener('input', refreshOrderEstimate);
+
+    // Position sizing ratios
+    document.querySelectorAll('.ratio-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.ratio = parseFloat(btn.dataset.ratio) || 0.5;
+        document.querySelectorAll('.ratio-btn').forEach(b => b.classList.toggle('active', b === btn));
+        refreshOrderEstimate();
+      });
+    });
+
+    // Collapsible stats card
+    $('stats-toggle').addEventListener('click', () => {
+      const body = $('stats-body');
+      const hidden = body.classList.toggle('hidden');
+      $('stats-arrow').textContent = hidden ? '▸' : '▾';
+      if (!hidden) renderStatsUI();
+    });
+
+    // Mobile quick bar
+    $('m-btn-buy').addEventListener('click', () => {
+      setSide('buy');
+      executeOrder();
+    });
+    $('m-btn-sell').addEventListener('click', () => {
+      setSide('sell');
+      executeOrder();
+    });
+    $('m-btn-next').addEventListener('click', nextBar);
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', e => {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+
+      if (e.code === 'Space' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        nextBar();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        chart.zoomIn();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        chart.zoomOut();
+      } else if (e.key === '1') {
+        switchPeriod('day');
+      } else if (e.key === '2') {
+        switchPeriod('week');
+      } else if (e.key === '3') {
+        switchPeriod('month');
+      } else if (e.key === '4') {
+        switchPeriod('min60');
+      } else if (e.key === '5') {
+        switchPeriod('min30');
+      } else if (e.key === '6') {
+        switchPeriod('min15');
+      } else if (e.key === '7') {
+        switchPeriod('min5');
+      } else if (e.key === 'b' || e.key === 'B') {
+        setSide('buy');
+      } else if (e.key === 's' || e.key === 'S') {
+        setSide('sell');
+      } else if (e.key === 'Enter') {
+        if (state.active && !state.settled && !$('btn-submit').disabled) {
+          e.preventDefault();
+          executeOrder();
+        }
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (chart && chart.getSelectedDrawing()) {
+          e.preventDefault();
+          chart.deleteSelectedDrawing();
+          showToast('已删除选中画线', 'info', 1400);
+        }
+      } else if (e.key === 'Escape') {
+        if ($('chart-panel').classList.contains('is-fullscreen')) {
+          toggleFullscreen();
+        } else if (chart) {
+          chart.deselectDrawing();
+        }
+      }
+    });
+
+    // Responsive resize
+    window.addEventListener('resize', () => {
+      if (chart) chart.resize();
+    });
+  }
+
+  // ---------- Bootstrap ----------
+  function init() {
+    chart = new window.KlineChart.ChartEngine($('main-chart'), $('sub-chart'), updateChartInfo);
+    const savedTheme = localStorage.getItem(THEME_KEY) || 'dark';
+    applyTheme(savedTheme);
+    bindEvents();
+    renderStatsUI();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();

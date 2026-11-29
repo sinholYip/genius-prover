@@ -1,0 +1,428 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { getPoolStats, expandPoolFromEastmoney } = require('./src/stockPool');
+const {
+  SUB5_PER_DAY,
+  sub5ToClock,
+  getWeekKey,
+  getCacheStats,
+  prewarmLatestAShareLibrary,
+  createLevelData,
+  classifyMarketShape,
+  buildSyncedDailyBars,
+  aggregateByPeriod,
+  buildSyncedIntradayBars
+} = require('./src/marketData');
+
+const PORT = Number(process.env.PORT) || 3456;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// Active level sessions kept in memory (never expose stock identity until revealed!)
+const SESSIONS = new Map();
+const MAX_SESSIONS = 100;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon'
+};
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', chunk => {
+      raw += chunk;
+      if (raw.length > 1024 * 1024) {
+        req.destroy();
+        reject(new Error('Body too large'));
+      }
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function stripDates(bars, revealed = false) {
+  return bars.map((b, i) => ({
+    idx: i,
+    ...(revealed && b.date ? { date: b.date } : {}),
+    clock: b.clock || '15:00',
+    open: b.open,
+    high: b.high,
+    low: b.low,
+    close: b.close,
+    vol: b.vol,
+    amount: b.amount,
+    pctChg: b.pctChg,
+    turnover: b.turnover ?? 0,
+    dayIdx: b.dayIdx !== undefined ? b.dayIdx : b.dayEndIdx,
+    dayStartIdx: b.dayStartIdx !== undefined ? b.dayStartIdx : b.dayIdx,
+    dayEndIdx: b.dayEndIdx !== undefined ? b.dayEndIdx : b.dayIdx,
+    sub5Start: b.sub5Start !== undefined ? b.sub5Start : 1,
+    sub5End: b.sub5End !== undefined ? b.sub5End : SUB5_PER_DAY
+  }));
+}
+
+function getPeriodBarsAtCursor(session, period, step, sub5) {
+  const clampedStep = Math.max(0, Math.min(session.durationBars, step));
+  const clampedSub5 = Math.max(1, Math.min(SUB5_PER_DAY, sub5));
+  const curDayIdx = Math.min(session.allBars.length - 1, session.startIdx + clampedStep);
+
+  const syncedDaily = buildSyncedDailyBars(
+    session.allBars,
+    curDayIdx,
+    clampedSub5,
+    session.id,
+    session.intraday5mCache
+  );
+
+  let periodBars;
+  if (period === 'day') {
+    periodBars = syncedDaily;
+  } else if (period === 'week' || period === 'month') {
+    periodBars = aggregateByPeriod(syncedDaily, period);
+  } else if (['min60', 'min30', 'min15', 'min5'].includes(period)) {
+    periodBars = buildSyncedIntradayBars(
+      session.allBars,
+      curDayIdx,
+      clampedSub5,
+      period,
+      session.id,
+      session.intraday5mCache
+    );
+  } else {
+    throw new Error('不支持的周期');
+  }
+
+  const lastBar = periodBars[periodBars.length - 1];
+  return {
+    step: clampedStep,
+    sub5: clampedSub5,
+    clock: sub5ToClock(clampedSub5),
+    livePrice: lastBar ? lastBar.close : 0,
+    dailyBars: stripDates(syncedDaily, session.revealed),
+    bars: stripDates(periodBars, session.revealed)
+  };
+}
+
+function computeNextCursor(session, period, curStep, curSub5) {
+  const maxStep = session.durationBars;
+  let step = Math.max(0, Math.min(maxStep, curStep));
+  let sub5 = Math.max(1, Math.min(SUB5_PER_DAY, curSub5));
+
+  if (step >= maxStep && sub5 >= SUB5_PER_DAY) {
+    return { step: maxStep, sub5: SUB5_PER_DAY, atEnd: true };
+  }
+
+  const intradayStepMap = { min5: 1, min15: 3, min30: 6, min60: 12 };
+  if (intradayStepMap[period]) {
+    const inc = intradayStepMap[period];
+    if (sub5 >= SUB5_PER_DAY) {
+      if (step < maxStep) {
+        step += 1;
+        sub5 = inc;
+      }
+    } else {
+      // Snap up to next period boundary (e.g. if sub5=1 in min15 -> 3; if sub5=3 -> 6)
+      const nextBoundary = (Math.floor(sub5 / inc) + 1) * inc;
+      sub5 = Math.min(SUB5_PER_DAY, nextBoundary);
+    }
+    return { step, sub5, atEnd: step >= maxStep && sub5 >= SUB5_PER_DAY };
+  }
+
+  if (period === 'day') {
+    if (sub5 < SUB5_PER_DAY) {
+      sub5 = SUB5_PER_DAY;
+    } else if (step < maxStep) {
+      step += 1;
+      sub5 = SUB5_PER_DAY;
+    }
+    return { step, sub5, atEnd: step >= maxStep && sub5 >= SUB5_PER_DAY };
+  }
+
+  if (period === 'week' || period === 'month') {
+    const keyFn = d => (period === 'week' ? getWeekKey(d) : d.slice(0, 7));
+    const curIdx = session.startIdx + step;
+    const curKey = keyFn(session.allBars[curIdx].date);
+
+    // First check if current week/month still has remaining days in this same period
+    let targetStep = step;
+    if (sub5 < SUB5_PER_DAY) {
+      // Finish current week/month first
+      while (targetStep < maxStep) {
+        const nextBar = session.allBars[session.startIdx + targetStep + 1];
+        if (!nextBar || keyFn(nextBar.date) !== curKey) break;
+        targetStep++;
+      }
+      return { step: targetStep, sub5: SUB5_PER_DAY, atEnd: targetStep >= maxStep };
+    }
+
+    // Check if there are remaining days in the current week/month
+    let hasMoreInCur = false;
+    if (step < maxStep) {
+      const nextBar = session.allBars[session.startIdx + step + 1];
+      if (nextBar && keyFn(nextBar.date) === curKey) hasMoreInCur = true;
+    }
+
+    if (hasMoreInCur) {
+      while (targetStep < maxStep) {
+        const nextBar = session.allBars[session.startIdx + targetStep + 1];
+        if (!nextBar || keyFn(nextBar.date) !== curKey) break;
+        targetStep++;
+      }
+    } else if (step < maxStep) {
+      // Move into the next week/month and advance to its closing trading day
+      targetStep = step + 1;
+      const newKey = keyFn(session.allBars[session.startIdx + targetStep].date);
+      while (targetStep < maxStep) {
+        const nextBar = session.allBars[session.startIdx + targetStep + 1];
+        if (!nextBar || keyFn(nextBar.date) !== newKey) break;
+        targetStep++;
+      }
+    }
+    return { step: targetStep, sub5: SUB5_PER_DAY, atEnd: targetStep >= maxStep };
+  }
+
+  return { step: Math.min(maxStep, step + 1), sub5: SUB5_PER_DAY, atEnd: step + 1 >= maxStep };
+}
+
+function cleanupOldSessions() {
+  if (SESSIONS.size <= MAX_SESSIONS) return;
+  const entries = [...SESSIONS.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt);
+  while (SESSIONS.size > MAX_SESSIONS && entries.length) {
+    const [id] = entries.shift();
+    SESSIONS.delete(id);
+  }
+}
+
+async function handleApi(req, res, urlObj) {
+  const pathname = urlObj.pathname;
+
+  // GET /api/pool
+  if (req.method === 'GET' && pathname === '/api/pool') {
+    return sendJson(res, 200, { ...getPoolStats(), ...getCacheStats() });
+  }
+
+  // POST /api/level/start
+  if (req.method === 'POST' && pathname === '/api/level/start') {
+    const body = await readBody(req);
+    const market = body.market === 'hk' ? 'hk' : 'a';
+    const duration = ['1m', '3m', '6m', '1y', '2y', '3y'].includes(body.duration) ? body.duration : '6m';
+    const fq = body.fq === 'hfq' ? 'hfq' : 'qfq';
+    const mode = ['random', 'trend', 'range', 'trap', 'sellwave', 'pattern'].includes(body.mode) ? body.mode : 'random';
+    const difficulty = ['full', 'basic', 'off'].includes(body.difficulty) ? body.difficulty : 'full';
+    const initialCash = Math.max(10000, Number(body.initialCash) || 500000);
+
+    const level = await createLevelData({ market, duration, fq, mode });
+    const levelId = crypto.randomBytes(8).toString('hex');
+
+    const session = {
+      id: levelId,
+      createdAt: Date.now(),
+      market,
+      duration,
+      fq,
+      mode,
+      difficulty,
+      initialCash,
+      stock: level.stock,
+      allBars: level.bars, // pre-context + playable + future
+      startIdx: level.startIdx,
+      durationBars: level.durationBars,
+      synthetic: level.synthetic,
+      intraday5mCache: new Map(),
+      revealed: false
+    };
+
+    SESSIONS.set(levelId, session);
+    cleanupOldSessions();
+
+    const snap = getPeriodBarsAtCursor(session, 'day', 0, SUB5_PER_DAY);
+    return sendJson(res, 200, {
+      levelId,
+      market,
+      duration,
+      fq,
+      mode,
+      difficulty,
+      initialCash,
+      limitPct: session.stock.limitPct,
+      startIdx: session.startIdx,
+      totalSteps: session.durationBars,
+      step: 0,
+      sub5: SUB5_PER_DAY,
+      clock: snap.clock,
+      livePrice: snap.livePrice,
+      synthetic: session.synthetic,
+      bars: snap.bars,
+      dailyBars: snap.dailyBars
+    });
+  }
+
+  // GET /api/level/:id/kline?period=day|week|month|min60|min30|min15|min5&step=N&sub5=M
+  const klineMatch = pathname.match(/^\/api\/level\/([a-f0-9]+)\/kline$/);
+  if (req.method === 'GET' && klineMatch) {
+    const session = SESSIONS.get(klineMatch[1]);
+    if (!session) return sendJson(res, 404, { error: '关卡不存在或已过期' });
+
+    const period = urlObj.searchParams.get('period') || 'day';
+    const step = parseInt(urlObj.searchParams.get('step') || '0', 10) || 0;
+    const sub5 = parseInt(urlObj.searchParams.get('sub5') || String(SUB5_PER_DAY), 10) || SUB5_PER_DAY;
+
+    try {
+      const snap = getPeriodBarsAtCursor(session, period, step, sub5);
+      return sendJson(res, 200, {
+        period,
+        totalSteps: session.durationBars,
+        ...snap
+      });
+    } catch (e) {
+      return sendJson(res, 400, { error: e.message });
+    }
+  }
+
+  // POST /api/level/:id/advance — advance 1 bar in the active timeframe while keeping ALL timeframes synced
+  const advanceMatch = pathname.match(/^\/api\/level\/([a-f0-9]+)\/advance$/);
+  if (req.method === 'POST' && advanceMatch) {
+    const session = SESSIONS.get(advanceMatch[1]);
+    if (!session) return sendJson(res, 404, { error: '关卡不存在或已过期' });
+
+    const body = await readBody(req);
+    const period = body.period || 'day';
+    const curStep = parseInt(body.step ?? '0', 10) || 0;
+    const curSub5 = parseInt(body.sub5 ?? String(SUB5_PER_DAY), 10) || SUB5_PER_DAY;
+
+    const next = computeNextCursor(session, period, curStep, curSub5);
+    const snap = getPeriodBarsAtCursor(session, period, next.step, next.sub5);
+    return sendJson(res, 200, {
+      period,
+      totalSteps: session.durationBars,
+      atEnd: next.atEnd,
+      ...snap
+    });
+  }
+
+  // POST /api/level/:id/settle
+  const settleMatch = pathname.match(/^\/api\/level\/([a-f0-9]+)\/settle$/);
+  if (req.method === 'POST' && settleMatch) {
+    const session = SESSIONS.get(settleMatch[1]);
+    if (!session) return sendJson(res, 404, { error: '关卡不存在或已过期' });
+
+    const body = await readBody(req);
+    const step = Math.max(0, Math.min(session.durationBars, parseInt(body.step || '0', 10) || 0));
+    const endIdx = Math.min(session.allBars.length - 1, session.startIdx + step);
+    const playedSlice = session.allBars.slice(session.startIdx, endIdx + 1);
+    const shape = classifyMarketShape(playedSlice);
+
+    // Return review trajectory: from startIdx - 15 up to endIdx + 35 (future unseen bars!)
+    const reviewStart = Math.max(0, session.startIdx - 15);
+    const reviewEnd = Math.min(session.allBars.length, endIdx + 36);
+    const reviewBars = session.allBars.slice(reviewStart, reviewEnd);
+
+    return sendJson(res, 200, {
+      shape,
+      reviewBars: stripDates(reviewBars),
+      reviewPlayStartOffset: session.startIdx - reviewStart,
+      reviewSettleOffset: endIdx - reviewStart,
+      futureBarCount: Math.max(0, reviewEnd - 1 - endIdx)
+    });
+  }
+
+  // POST /api/level/:id/reveal
+  const revealMatch = pathname.match(/^\/api\/level\/([a-f0-9]+)\/reveal$/);
+  if (req.method === 'POST' && revealMatch) {
+    const session = SESSIONS.get(revealMatch[1]);
+    if (!session) return sendJson(res, 404, { error: '关卡不存在或已过期' });
+
+    const body = await readBody(req);
+    const step = Math.max(0, Math.min(session.durationBars, parseInt(body.step || '0', 10) || 0));
+    session.revealed = true;
+
+    const startBar = session.allBars[session.startIdx];
+    const endBar = session.allBars[Math.min(session.allBars.length - 1, session.startIdx + step)];
+    const visibleDates = session.allBars.slice(0, Math.min(session.allBars.length, session.startIdx + step + 1)).map(b => b.date);
+
+    return sendJson(res, 200, {
+      name: session.stock.name,
+      code: session.stock.code,
+      market: session.market,
+      startDate: startBar?.date || '',
+      endDate: endBar?.date || '',
+      synthetic: session.synthetic,
+      dates: visibleDates
+    });
+  }
+
+  return sendJson(res, 404, { error: 'Not Found' });
+}
+
+function serveStatic(req, res, urlObj) {
+  let reqPath = urlObj.pathname === '/' ? '/index.html' : urlObj.pathname;
+  reqPath = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, '');
+  const filePath = path.join(PUBLIC_DIR, reqPath);
+
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  fs.readFile(filePath, (err, content) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('404 Not Found');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache'
+    });
+    res.end(content);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (urlObj.pathname.startsWith('/api/')) {
+      await handleApi(req, res, urlObj);
+    } else {
+      serveStatic(req, res, urlObj);
+    }
+  } catch (err) {
+    console.error('[Server Error]', err);
+    sendJson(res, 500, { error: '服务器内部错误: ' + err.message });
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`天才证明器 · 同花顺操盘终端已启动: http://127.0.0.1:${PORT}`);
+  expandPoolFromEastmoney()
+    .then(() => prewarmLatestAShareLibrary(36))
+    .catch(() => {});
+});

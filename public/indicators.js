@@ -1,0 +1,207 @@
+'use strict';
+
+window.Indicators = (function () {
+  function sma(values, period) {
+    const out = new Array(values.length).fill(null);
+    let sum = 0;
+    for (let i = 0; i < values.length; i++) {
+      sum += values[i];
+      if (i >= period) sum -= values[i - period];
+      if (i >= period - 1) out[i] = sum / period;
+    }
+    return out;
+  }
+
+  function ema(values, period) {
+    const out = new Array(values.length).fill(null);
+    if (!values.length) return out;
+    const k = 2 / (period + 1);
+    let prev = values[0];
+    out[0] = prev;
+    for (let i = 1; i < values.length; i++) {
+      prev = values[i] * k + prev * (1 - k);
+      out[i] = prev;
+    }
+    return out;
+  }
+
+  function calcBOLL(closes, period = 20, mult = 2) {
+    const mid = sma(closes, period);
+    const upper = new Array(closes.length).fill(null);
+    const lower = new Array(closes.length).fill(null);
+    for (let i = period - 1; i < closes.length; i++) {
+      const m = mid[i];
+      let sq = 0;
+      for (let j = i - period + 1; j <= i; j++) {
+        const d = closes[j] - m;
+        sq += d * d;
+      }
+      const std = Math.sqrt(sq / period);
+      upper[i] = m + mult * std;
+      lower[i] = m - mult * std;
+    }
+    return { mid, upper, lower };
+  }
+
+  function calcMACD(closes, fast = 12, slow = 26, sig = 9) {
+    const emaFast = ema(closes, fast);
+    const emaSlow = ema(closes, slow);
+    const dif = closes.map((_, i) => emaFast[i] - emaSlow[i]);
+    const dea = ema(dif, sig);
+    const hist = dif.map((v, i) => (v - dea[i]) * 2);
+    return { dif, dea, hist };
+  }
+
+  function calcKDJ(bars, n = 9) {
+    const len = bars.length;
+    const K = new Array(len).fill(50);
+    const D = new Array(len).fill(50);
+    const J = new Array(len).fill(50);
+
+    for (let i = 0; i < len; i++) {
+      const from = Math.max(0, i - n + 1);
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let j = from; j <= i; j++) {
+        if (bars[j].high > hi) hi = bars[j].high;
+        if (bars[j].low < lo) lo = bars[j].low;
+      }
+      const rsv = hi === lo ? 50 : ((bars[i].close - lo) / (hi - lo)) * 100;
+      K[i] = i === 0 ? (2 / 3) * 50 + (1 / 3) * rsv : (2 / 3) * K[i - 1] + (1 / 3) * rsv;
+      D[i] = i === 0 ? (2 / 3) * 50 + (1 / 3) * K[i] : (2 / 3) * D[i - 1] + (1 / 3) * K[i];
+      J[i] = 3 * K[i] - 2 * D[i];
+    }
+    return { K, D, J };
+  }
+
+  function calcRSI(closes, period) {
+    const out = new Array(closes.length).fill(null);
+    if (closes.length < 2) return out;
+    let avgGain = 0;
+    let avgLoss = 0;
+    for (let i = 1; i < closes.length; i++) {
+      const diff = closes[i] - closes[i - 1];
+      const gain = diff > 0 ? diff : 0;
+      const loss = diff < 0 ? -diff : 0;
+      if (i <= period) {
+        avgGain += gain;
+        avgLoss += loss;
+        if (i === period) {
+          avgGain /= period;
+          avgLoss /= period;
+          out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+        }
+      } else {
+        avgGain = (avgGain * (period - 1) + gain) / period;
+        avgLoss = (avgLoss * (period - 1) + loss) / period;
+        out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+      }
+    }
+    return out;
+  }
+
+  function calcOBV(bars) {
+    const obv = new Array(bars.length).fill(0);
+    for (let i = 1; i < bars.length; i++) {
+      if (bars[i].close > bars[i - 1].close) obv[i] = obv[i - 1] + bars[i].vol;
+      else if (bars[i].close < bars[i - 1].close) obv[i] = obv[i - 1] - bars[i].vol;
+      else obv[i] = obv[i - 1];
+    }
+    const ma30 = sma(obv, 30);
+    return { obv, ma30 };
+  }
+
+  function calcVR(bars, period = 26) {
+    const vr = new Array(bars.length).fill(null);
+    for (let i = period; i < bars.length; i++) {
+      let avs = 0;
+      let bvs = 0;
+      let cvs = 0;
+      for (let j = i - period + 1; j <= i; j++) {
+        const prev = bars[j - 1].close;
+        const cur = bars[j].close;
+        if (cur > prev) avs += bars[j].vol;
+        else if (cur < prev) bvs += bars[j].vol;
+        else cvs += bars[j].vol;
+      }
+      const denom = bvs + 0.5 * cvs;
+      vr[i] = denom > 0 ? Math.min(500, ((avs + 0.5 * cvs) / denom) * 100) : 100;
+    }
+    const ma6 = sma(vr.map(v => v ?? 100), 6).map((v, i) => (vr[i] === null ? null : v));
+    return { vr, ma6 };
+  }
+
+  function computeAll(bars, limitPct) {
+    const len = bars.length;
+    const closes = bars.map(b => b.close);
+    const vols = bars.map(b => b.vol);
+
+    const ma5 = sma(closes, 5);
+    const ma10 = sma(closes, 10);
+    const ma20 = sma(closes, 20);
+    const ma60 = sma(closes, 60);
+    const boll = calcBOLL(closes, 20, 2);
+
+    const volMa5 = sma(vols, 5);
+    const volMa10 = sma(vols, 10);
+    const macd = calcMACD(closes);
+    const kdj = calcKDJ(bars, 9);
+    const rsi6 = calcRSI(closes, 6);
+    const rsi12 = calcRSI(closes, 12);
+    const rsi24 = calcRSI(closes, 24);
+    const obv = calcOBV(bars);
+    const vr = calcVR(bars, 26);
+
+    // Gaps (up / down, track fill index)
+    const gaps = [];
+    for (let i = 1; i < len; i++) {
+      if (bars[i].low > bars[i - 1].high * 1.001) {
+        let endIdx = len - 1;
+        for (let k = i + 1; k < len; k++) {
+          if (bars[k].low <= bars[i - 1].high) {
+            endIdx = k;
+            break;
+          }
+        }
+        gaps.push({ type: 'up', startIdx: i, endIdx, top: bars[i].low, bottom: bars[i - 1].high });
+      } else if (bars[i].high < bars[i - 1].low * 0.999) {
+        let endIdx = len - 1;
+        for (let k = i + 1; k < len; k++) {
+          if (bars[k].high >= bars[i - 1].low) {
+            endIdx = k;
+            break;
+          }
+        }
+        gaps.push({ type: 'down', startIdx: i, endIdx, top: bars[i - 1].low, bottom: bars[i].high });
+      }
+    }
+
+    // Per-bar limit-up / limit-down detection
+    const signals = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const b = bars[i];
+      const prev = i > 0 ? bars[i - 1] : null;
+      let limit = null; // 'up' | 'down'
+      if (limitPct && prev && prev.close > 0) {
+        const upPrice = prev.close * (1 + limitPct / 100);
+        const dnPrice = prev.close * (1 - limitPct / 100);
+        if (b.close >= upPrice - Math.max(0.015, prev.close * 0.002)) limit = 'up';
+        else if (b.close <= dnPrice + Math.max(0.015, prev.close * 0.002)) limit = 'down';
+      }
+      signals[i] = { limit };
+    }
+
+    return {
+      ma5, ma10, ma20, ma60,
+      boll,
+      volMa5, volMa10,
+      macd, kdj,
+      rsi: { rsi6, rsi12, rsi24 },
+      obv, vr,
+      gaps,
+      signals
+    };
+  }
+
+  return { computeAll };
+})();

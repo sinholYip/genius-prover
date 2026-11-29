@@ -1,0 +1,13 @@
+{
+  "name": "ths-zhixing-kline-trainer",
+  "version": "1.0.0",
+  "description": "天才证明器 · 同花顺风格盲测K线交易训练终端",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "sync": "node scripts/sync-ashare.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

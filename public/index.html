@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>天才证明器 · 同花顺操盘终端</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 同花顺风格顶部行情终端栏（无反馈功能） -->
+  <header class="ths-topbar">
+    <div class="topbar-left">
+      <div class="ths-brand">
+        <span class="ths-logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+            <rect x="4" y="9" width="4" height="8" stroke="#fff" stroke-width="1.8"/>
+            <line x1="6" y1="5" x2="6" y2="9" stroke="#fff" stroke-width="1.6"/>
+            <line x1="6" y1="17" x2="6" y2="20" stroke="#fff" stroke-width="1.6"/>
+            <rect x="14" y="6" width="4" height="9" fill="#ffd700"/>
+            <line x1="16" y1="3" x2="16" y2="6" stroke="#ffd700" stroke-width="1.6"/>
+            <line x1="16" y1="15" x2="16" y2="21" stroke="#ffd700" stroke-width="1.6"/>
+          </svg>
+        </span>
+        <span class="brand-title">天才证明器</span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <span id="market-badge" class="ths-badge badge-neutral">未开局</span>
+      <span id="diff-badge" class="ths-badge badge-gold">未选关</span>
+      <button id="btn-theme" class="ths-mini-btn" type="button" title="切换同花顺经典黑/浅色主题">浅色版</button>
+    </div>
+  </header>
+
+  <!-- 主工作区：左侧K线行情终端 + 右侧委托与账户面板 -->
+  <main class="ths-layout">
+    <!-- 左侧：行情图表主工作区 -->
+    <section class="chart-panel" id="chart-panel">
+      <!-- 周期切换 & 缩放/画线工具条 -->
+      <div class="chart-toolbar">
+        <div class="period-tabs" id="period-tabs" role="tablist">
+          <button type="button" class="period-tab active" data-period="day" disabled title="快捷键 1">日K</button>
+          <button type="button" class="period-tab" data-period="week" disabled title="快捷键 2">周K</button>
+          <button type="button" class="period-tab" data-period="month" disabled title="快捷键 3">月K</button>
+          <span class="toolbar-sep"></span>
+          <button type="button" class="period-tab" data-period="min60" disabled title="快捷键 4">60分</button>
+          <button type="button" class="period-tab" data-period="min30" disabled title="快捷键 5">30分</button>
+          <button type="button" class="period-tab" data-period="min15" disabled title="快捷键 6">15分</button>
+          <button type="button" class="period-tab" data-period="min5" disabled title="快捷键 7">5分</button>
+        </div>
+
+        <div class="zoom-controls">
+          <button type="button" id="btn-zoom-in" class="tool-btn" title="放大 (↑)">＋</button>
+          <button type="button" id="btn-zoom-out" class="tool-btn" title="缩小 (↓)">－</button>
+          <button type="button" id="btn-zoom-reset" class="tool-btn" title="恢复默认视图">复位</button>
+          <span class="toolbar-sep"></span>
+          <button type="button" id="btn-draw-hline" class="tool-btn" title="水平线：点击主图放置（跨周期同步）">水平</button>
+          <button type="button" id="btn-draw-tline" class="tool-btn" title="趋势线段：依次点击两点（跨周期同步）">趋势</button>
+          <button type="button" id="btn-draw-ray" class="tool-btn" title="射线：点击起点与方向点无限延伸（跨周期同步）">射线</button>
+          <button type="button" id="btn-draw-measure" class="tool-btn" title="度量目标线：依次点击A(起点)→B(终点)→C(回调起涨点)测算目标位">度量</button>
+          <button type="button" id="btn-draw-magnet" class="tool-btn active" title="开启/关闭K线高低开收自动吸附">吸附</button>
+          <button type="button" id="btn-draw-clear" class="tool-btn" title="清除全部画线">清线</button>
+          <span class="toolbar-sep"></span>
+          <button type="button" id="btn-fullscreen" class="tool-btn" title="全屏切换 (F)">全屏</button>
+        </div>
+      </div>
+
+      <!-- 主图叠加指标 & 双副图切换条 -->
+      <div class="indicator-bar" id="indicator-bar">
+        <div class="ind-group" id="grp-main">
+          <label class="ind-check"><input type="checkbox" id="ma5-check" checked /><span class="dot dot-ma5"></span>MA5</label>
+          <label class="ind-check"><input type="checkbox" id="ma10-check" checked /><span class="dot dot-ma10"></span>MA10</label>
+          <label class="ind-check"><input type="checkbox" id="ma20-check" checked /><span class="dot dot-ma20"></span>MA20</label>
+          <label class="ind-check"><input type="checkbox" id="ma60-check" /><span class="dot dot-ma60"></span>MA60</label>
+          <label class="ind-check"><input type="checkbox" id="boll-check" />BOLL</label>
+          <label class="ind-check"><input type="checkbox" id="gap-check" checked />缺口</label>
+          <label class="ind-check"><input type="checkbox" id="limit-check" checked />涨跌停</label>
+        </div>
+
+        <div class="ind-sub-row">
+          <div class="sub-selector" id="grp-sub1">
+            <span class="sub-label">副图1</span>
+            <button type="button" class="sub-btn active" data-slot="1" data-ind="VOL">VOL</button>
+            <button type="button" class="sub-btn" data-slot="1" data-ind="MACD">MACD</button>
+            <button type="button" class="sub-btn" data-slot="1" data-ind="KDJ">KDJ</button>
+            <button type="button" class="sub-btn" data-slot="1" data-ind="RSI">RSI</button>
+            <button type="button" class="sub-btn" data-slot="1" data-ind="OBV">OBV</button>
+            <button type="button" class="sub-btn" data-slot="1" data-ind="VR">VR</button>
+          </div>
+          <span class="toolbar-sep"></span>
+          <div class="sub-selector" id="grp-sub2">
+            <span class="sub-label">副图2</span>
+            <button type="button" class="sub-btn" data-slot="2" data-ind="VOL">VOL</button>
+            <button type="button" class="sub-btn active" data-slot="2" data-ind="MACD">MACD</button>
+            <button type="button" class="sub-btn" data-slot="2" data-ind="KDJ">KDJ</button>
+            <button type="button" class="sub-btn" data-slot="2" data-ind="RSI">RSI</button>
+            <button type="button" class="sub-btn" data-slot="2" data-ind="OBV">OBV</button>
+            <button type="button" class="sub-btn" data-slot="2" data-ind="VR">VR</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 同花顺行情头部信息条 -->
+      <div class="chart-info-strip">
+        <div id="chart-info" class="chart-info">请在右侧「开局设置」中点击「开始本关」进入同花顺盲测训练</div>
+        <div id="ma-legend" class="ma-legend"></div>
+      </div>
+
+      <!-- 主图 + 副图画布区 -->
+      <div class="canvas-stack" id="canvas-stack">
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+        <div class="main-chart-wrap" id="main-chart-wrap">
+          <canvas id="main-chart"></canvas>
+          <!-- 同花顺风格画线选中浮空编辑条 -->
+          <div id="draw-float-bar" class="draw-float-bar hidden" role="toolbar" aria-label="画线工具条">
+            <span id="dfb-type" class="dfb-type">趋势线</span>
+            <span class="dfb-sep"></span>
+            <div class="dfb-colors" id="dfb-colors">
+              <button type="button" class="dfb-color" data-color="#3ca8dc" style="background:#3ca8dc" title="青蓝"></button>
+              <button type="button" class="dfb-color" data-color="#e6b422" style="background:#e6b422" title="金黄"></button>
+              <button type="button" class="dfb-color" data-color="#df3c3c" style="background:#df3c3c" title="珊瑚红"></button>
+              <button type="button" class="dfb-color" data-color="#1cc25d" style="background:#1cc25d" title="翠绿"></button>
+              <button type="button" class="dfb-color" data-color="#c458d6" style="background:#c458d6" title="亮紫"></button>
+              <button type="button" class="dfb-color" data-color="#e6e7ea" style="background:#e6e7ea" title="银白"></button>
+            </div>
+            <span class="dfb-sep"></span>
+            <button type="button" id="dfb-width" class="dfb-btn" title="切换线宽">细线</button>
+            <button type="button" id="dfb-style" class="dfb-btn" title="切换实线/虚线">实线</button>
+            <button type="button" id="dfb-lock" class="dfb-btn" title="锁定/解锁位置">锁定</button>
+            <span class="dfb-sep"></span>
+            <button type="button" id="dfb-delete" class="dfb-btn dfb-del" title="删除画线 (Delete)">删除</button>
+          </div>
+          <div class="empty-overlay" id="empty-overlay">
+            <div class="empty-box">
+              <div class="empty-title">天才证明器 · K线盲测实盘训练</div>
+              <div class="empty-desc">真实历史行情切片 · 隐藏标的与日期 · 全周期同步纯技术面量价训练</div>
+              <div class="empty-tips">
+                <span>周期：日 / 周 / 月 / 60 / 30 / 15 / 5分 全周期实时同步且均可下单</span>
+                <span>指标：MA5/10/20/60 · BOLL · 缺口 · 涨跌停 · 双副图 VOL/MACD/KDJ/RSI/OBV/VR</span>
+                <span>工具：水平线 · 趋势线 · 滚轮缩放 · 快捷键 1-7 切周期 / B买 S卖</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="sub-chart-wrap" id="sub-chart-wrap">
+          <canvas id="sub-chart"></canvas>
+        </div>
+      </div>
+
+      <!-- 底部推进控制条 & 快捷键栏 -->
+      <div class="play-controls">
+        <div class="play-left">
+          <span class="pos-tag" id="kline-pos">第 0 / 0 日 · 15:00</span>
+          <span class="sync-badge" id="sync-badge">全周期同步 · 可下单</span>
+        </div>
+        <div class="play-center">
+          <button type="button" id="btn-next" class="btn-next" disabled>下一根 ▶</button>
+        </div>
+        <div class="kbd-hint">
+          快捷键：空格/→ 下一根 · ↑↓ 缩放 · 1-7 切周期 · B 买入 S 卖出 · Enter 下单 · F 全屏
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧：同花顺账户 / 开局设置 / 委托下单 / 结算复盘 / 训练成绩（固定置底） -->
+    <aside class="side-panel">
+      <!-- 1. 开局设置卡片 -->
+      <section class="ths-card" id="setup-card">
+        <div class="card-header">
+          <span class="card-title">开局设置</span>
+          <span class="card-tag">盲测模式</span>
+        </div>
+        <div class="card-body form-grid">
+          <div class="form-row-2">
+            <div class="field">
+              <label for="sel-market">市场</label>
+              <select id="sel-market">
+                <option value="a" selected>A股（T+1·涨跌停）</option>
+                <option value="hk">港股（T+0·无限制）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="inp-cash">起始资金（元）</label>
+              <input type="number" id="inp-cash" value="500000" min="10000" step="10000" />
+            </div>
+          </div>
+
+          <div class="form-row-2">
+            <div class="field">
+              <label for="sel-duration">交易时长</label>
+              <select id="sel-duration">
+                <option value="1m">1个月（20日）</option>
+                <option value="3m">3个月（60日）</option>
+                <option value="6m" selected>半年（120日）</option>
+                <option value="1y">1年（240日）</option>
+                <option value="2y">2年（480日）</option>
+                <option value="3y">3年（720日）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sel-fq">复权方式</label>
+              <select id="sel-fq">
+                <option value="qfq" selected>前复权（推荐）</option>
+                <option value="hfq">后复权</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="sel-mode">训练模式</label>
+            <select id="sel-mode">
+              <option value="random" selected>随机（全形态混合）</option>
+              <option value="trend">趋势拿单（单边行情）</option>
+              <option value="range">震荡（箱体行情）</option>
+              <option value="trap">陷阱/止损（假突破、冲高回落）</option>
+              <option value="sellwave">主升浪全程（启动前满仓50w·可买卖）</option>
+              <option value="pattern">K线形态专项（双底/平台突破/V型反转）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="sel-difficulty">训练难度</label>
+            <select id="sel-difficulty">
+              <option value="full" selected>初级 · 显示均线、缺口与涨跌停</option>
+              <option value="basic">中级 · 仅显示均线</option>
+              <option value="off">高级 · 纯裸K线，自主判断</option>
+            </select>
+          </div>
+
+          <button type="button" id="btn-start" class="btn-primary btn-ths-red">开始本关</button>
+        </div>
+      </section>
+
+      <!-- 2. 委托下单卡片 -->
+      <section class="ths-card hidden" id="trade-card">
+        <div class="card-header">
+          <span class="card-title">委托下单</span>
+          <span class="card-tag" id="order-price-tag">现价 --</span>
+        </div>
+        <div class="card-body trade-body">
+          <div class="side-tabs">
+            <button type="button" id="tab-buy" class="side-tab side-buy active">买入 (B)</button>
+            <button type="button" id="tab-sell" class="side-tab side-sell">卖出 (S)</button>
+          </div>
+
+          <div class="order-type-row">
+            <span class="row-label">委托类型</span>
+            <div class="radio-group">
+              <label class="radio-opt"><input type="radio" name="order-type" value="market" checked /> 市价</label>
+              <label class="radio-opt"><input type="radio" name="order-type" value="limit" /> 限价</label>
+            </div>
+          </div>
+
+          <div class="field hidden" id="limit-price-field">
+            <label for="inp-price">委托价格</label>
+            <input type="number" id="inp-price" step="0.01" min="0.01" placeholder="输入限价" />
+          </div>
+
+          <div class="ratio-block">
+            <div class="row-label">仓位比例</div>
+            <div class="ratio-btns" id="ratio-btns">
+              <button type="button" class="ratio-btn" data-ratio="0.2">1/5</button>
+              <button type="button" class="ratio-btn" data-ratio="0.25">1/4</button>
+              <button type="button" class="ratio-btn" data-ratio="0.333333">1/3</button>
+              <button type="button" class="ratio-btn active" data-ratio="0.5">1/2</button>
+              <button type="button" class="ratio-btn" data-ratio="1">全仓</button>
+            </div>
+          </div>
+
+          <div class="est-fee num" id="est-fee">预计 0 股 · 金额 0.00 · 手续费 0.00</div>
+
+          <div class="trade-actions">
+            <button type="button" id="btn-submit" class="btn-submit btn-buy-exec" disabled>确认买入</button>
+            <button type="button" id="btn-settle" class="btn-settle">结算本关</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 本关结束 / 结算复盘卡片 -->
+      <section class="ths-card hidden" id="result-card">
+        <div class="card-header">
+          <span class="card-title">本关结束 · 复盘报告</span>
+          <span class="card-tag">复盘审计</span>
+        </div>
+        <div class="card-body result-body-wrap">
+          <div id="result-body" class="result-grid"></div>
+          <div id="review-shape" class="review-shape"></div>
+          <div id="review-compare" class="review-compare"></div>
+
+          <div class="review-chart-block" id="review-chart-wrap">
+            <div class="sub-block-title">完整走势复盘（虚线后为未来行情）</div>
+            <canvas id="review-chart"></canvas>
+          </div>
+
+          <div class="review-block">
+            <div class="sub-block-title">交易执行与均线趋势复盘</div>
+            <div id="review-decisions" class="review-decisions"></div>
+          </div>
+
+          <div class="review-block">
+            <div class="sub-block-title">技术复盘点评</div>
+            <div id="review-comment" class="review-comment"></div>
+          </div>
+
+          <div class="reveal-area">
+            <div id="reveal-result" class="reveal-result hidden"></div>
+            <div class="result-actions">
+              <button type="button" id="btn-reveal" class="btn-reveal">揭晓真实名称</button>
+              <button type="button" id="btn-again" class="btn-primary btn-ths-red">再来一关</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 账户资金卡片（默认置底，紧贴训练成绩上方） -->
+      <section class="ths-card" id="account-card">
+        <div class="card-header">
+          <span class="card-title">账户资金</span>
+          <span class="card-tag" id="rule-tag">T+1 实盘模拟</span>
+        </div>
+        <div class="card-body">
+          <div class="acct-grid">
+            <div class="acct-item">
+              <div class="acct-label">总资产</div>
+              <div class="acct-val num" id="val-total">500,000.00</div>
+            </div>
+            <div class="acct-item">
+              <div class="acct-label">可用资金</div>
+              <div class="acct-val num" id="val-cash">500,000.00</div>
+            </div>
+            <div class="acct-item">
+              <div class="acct-label">持仓市值</div>
+              <div class="acct-val num" id="val-mv">0.00</div>
+            </div>
+            <div class="acct-item">
+              <div class="acct-label">浮动盈亏</div>
+              <div class="acct-val num" id="val-pnl">+0.00 (0.00%)</div>
+            </div>
+          </div>
+          <div class="pos-info num" id="pos-info">未持仓</div>
+        </div>
+      </section>
+
+      <!-- 5. 训练成绩卡片（默认最底，可折叠） -->
+      <section class="ths-card" id="stats-card">
+        <div class="card-header card-header-click" id="stats-toggle">
+          <span class="card-title">训练成绩 <span id="stats-arrow">▾</span></span>
+          <span class="card-tag" id="stats-count-tag">本地记录</span>
+        </div>
+        <div class="card-body" id="stats-body">
+          <div class="stats-grid">
+            <div class="stat-item">
+              <div class="stat-label">累计关卡</div>
+              <div class="stat-val num" id="s-count">0</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-label">胜率</div>
+              <div class="stat-val num" id="s-win">0%</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-label">平均收益</div>
+              <div class="stat-val num" id="s-avg">0.0%</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-label">累计收益</div>
+              <div class="stat-val num" id="s-total">0.0%</div>
+            </div>
+          </div>
+          <div class="stats-curve-wrap">
+            <canvas id="stats-curve"></canvas>
+          </div>
+          <div id="stats-diag" class="stats-diag">完成首关后将生成纪律诊断与净值曲线。</div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- 移动端底部快捷操盘栏 -->
+  <div class="mobile-bar" id="mobile-bar">
+    <button type="button" id="m-btn-buy" class="m-btn m-buy" disabled>买入</button>
+    <button type="button" id="m-btn-next" class="m-btn m-next" disabled>下一根 ▶</button>
+    <button type="button" id="m-btn-sell" class="m-btn m-sell" disabled>卖出</button>
+  </div>
+
+  <script src="/indicators.js"></script>
+  <script src="/chart.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
