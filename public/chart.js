@@ -181,6 +181,35 @@ window.KlineChart = (function () {
       return this.magnetEnabled;
     }
 
+    exportDrawings() {
+      return this.drawings.map(d => ({
+        id: d.id,
+        type: d.type,
+        points: d.points.map(p => ({ t: p.t, price: p.price })),
+        color: d.color,
+        lineWidth: d.lineWidth,
+        dashed: !!d.dashed,
+        locked: !!d.locked
+      }));
+    }
+
+    importDrawings(list) {
+      if (!Array.isArray(list)) return;
+      this.drawings = list.map((d, idx) => ({
+        id: d.id || `d_${idx + 1}`,
+        type: d.type,
+        points: Array.isArray(d.points) ? d.points.map(p => ({ t: p.t, price: p.price })) : [],
+        color: d.color || '#3ca8dc',
+        lineWidth: d.lineWidth || 1.5,
+        dashed: !!d.dashed,
+        locked: !!d.locked
+      }));
+      this._drawIdSeq = this.drawings.length + 10;
+      this.selectedDrawingId = null;
+      this._emitSelection();
+      this.render();
+    }
+
     clearDrawings() {
       this.drawings = [];
       this.pendingPoints = [];
@@ -188,6 +217,7 @@ window.KlineChart = (function () {
       this.snapPreview = null;
       this.dragDrawing = null;
       this._emitSelection();
+      window.dispatchEvent(new CustomEvent('chart-drawings-changed'));
       this.render();
     }
 
@@ -201,6 +231,7 @@ window.KlineChart = (function () {
       Object.assign(d, patch);
       this.render();
       this._emitSelection();
+      window.dispatchEvent(new CustomEvent('chart-drawings-changed'));
       return d;
     }
 
@@ -211,6 +242,7 @@ window.KlineChart = (function () {
       this.selectedDrawingId = null;
       this.dragDrawing = null;
       this._emitSelection();
+      window.dispatchEvent(new CustomEvent('chart-drawings-changed'));
       this.render();
       return this.drawings.length < before;
     }
@@ -719,6 +751,7 @@ window.KlineChart = (function () {
             this.pendingPoints = [];
             this.snapPreview = null;
             window.dispatchEvent(new CustomEvent('chart-drawmode-change', { detail: null }));
+            window.dispatchEvent(new CustomEvent('chart-drawings-changed'));
             this._emitSelection();
             this.render();
             return;
@@ -742,6 +775,7 @@ window.KlineChart = (function () {
             this.pendingPoints = [];
             this.snapPreview = null;
             window.dispatchEvent(new CustomEvent('chart-drawmode-change', { detail: null }));
+            window.dispatchEvent(new CustomEvent('chart-drawings-changed'));
             this._emitSelection();
           } else {
             window.dispatchEvent(new CustomEvent('chart-draw-step', {
@@ -814,6 +848,7 @@ window.KlineChart = (function () {
           this.snapPreview = null;
           this.render();
           this._emitSelection();
+          window.dispatchEvent(new CustomEvent('chart-drawings-changed'));
         }
       });
 

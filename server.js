@@ -18,12 +18,33 @@ const {
   buildSyncedIntradayBars
 } = require('./src/marketData');
 
+const {
+  loadProfile,
+  saveProfile,
+  appendStatRecord,
+  loadActiveSession,
+  saveActiveSession,
+  clearActiveSession
+} = require('./src/storage');
+
 const PORT = Number(process.env.PORT) || 3456;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-// Active level sessions kept in memory (never expose stock identity until revealed!)
+// Active level sessions kept in memory + persisted to data/active-session.json
 const SESSIONS = new Map();
 const MAX_SESSIONS = 100;
+
+// Restore persisted active session on startup so server restart never drops in-progress rounds!
+(function restorePersistedSession() {
+  const saved = loadActiveSession();
+  if (saved && saved.session && saved.session.id) {
+    SESSIONS.set(saved.session.id, {
+      ...saved.session,
+      intraday5mCache: new Map(),
+      clientState: saved.clientState || null
+    });
+  }
+})();
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -227,6 +248,74 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, { ...getPoolStats(), ...getCacheStats() });
   }
 
+  // GET /api/profile — persistent P&L history, chartPrefs & theme across all browsers/tabs
+  if (req.method === 'GET' && pathname === '/api/profile') {
+    return sendJson(res, 200, loadProfile());
+  }
+
+  // PUT /api/profile — update theme / chartPrefs / merge stats
+  if (req.method === 'PUT' && pathname === '/api/profile') {
+    const body = await readBody(req);
+    return sendJson(res, 200, saveProfile(body));
+  }
+
+  // POST /api/profile/record — append completed round P&L record
+  if (req.method === 'POST' && pathname === '/api/profile/record') {
+    const body = await readBody(req);
+    return sendJson(res, 200, appendStatRecord(body));
+  }
+
+  // GET /api/session/active — resume in-progress round seamlessly on reload / new tab
+  if (req.method === 'GET' && pathname === '/api/session/active') {
+    const saved = loadActiveSession();
+    if (!saved || !saved.session) return sendJson(res, 200, { active: false });
+    let session = SESSIONS.get(saved.session.id);
+    if (!session) {
+      session = { ...saved.session, intraday5mCache: new Map(), clientState: saved.clientState || null };
+      SESSIONS.set(session.id, session);
+    }
+    const cs = saved.clientState || {};
+    if (cs.settled) {
+      return sendJson(res, 200, { active: false });
+    }
+    const period = ['day', 'week', 'month', 'min60', 'min30', 'min15', 'min5'].includes(cs.period) ? cs.period : 'day';
+    const step = Math.max(0, Math.min(session.durationBars, parseInt(cs.step ?? '0', 10) || 0));
+    const sub5 = Math.max(1, Math.min(SUB5_PER_DAY, parseInt(cs.sub5 ?? String(SUB5_PER_DAY), 10) || SUB5_PER_DAY));
+    const snap = getPeriodBarsAtCursor(session, period, step, sub5);
+    return sendJson(res, 200, {
+      active: true,
+      levelId: session.id,
+      market: session.market,
+      duration: session.duration,
+      fq: session.fq,
+      mode: session.mode,
+      difficulty: session.difficulty,
+      initialCash: session.initialCash,
+      limitPct: session.stock.limitPct,
+      startIdx: session.startIdx,
+      totalSteps: session.durationBars,
+      period,
+      ...snap,
+      clientState: cs
+    });
+  }
+
+  // POST /api/session/save — persist live account/position/trades/drawings/cursor
+  if (req.method === 'POST' && pathname === '/api/session/save') {
+    const body = await readBody(req);
+    const session = body.levelId ? SESSIONS.get(body.levelId) : null;
+    if (!session) return sendJson(res, 200, { ok: false });
+    session.clientState = body.clientState || null;
+    saveActiveSession(session, session.clientState);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // POST /api/session/clear — clear active session when returning to setup
+  if (req.method === 'POST' && pathname === '/api/session/clear') {
+    clearActiveSession();
+    return sendJson(res, 200, { ok: true });
+  }
+
   // POST /api/level/start
   if (req.method === 'POST' && pathname === '/api/level/start') {
     const body = await readBody(req);
@@ -267,6 +356,20 @@ async function handleApi(req, res, urlObj) {
     cleanupOldSessions();
 
     const snap = getPeriodBarsAtCursor(session, 'day', 0, SUB5_PER_DAY);
+    saveActiveSession(session, {
+      step: 0,
+      sub5: SUB5_PER_DAY,
+      period: 'day',
+      cash: initialCash,
+      shares: 0,
+      lockedShares: 0,
+      lockedOnStep: -1,
+      costPrice: 0,
+      totalFee: 0,
+      trades: [],
+      drawings: [],
+      settled: false
+    });
     return sendJson(res, 200, {
       levelId,
       market,

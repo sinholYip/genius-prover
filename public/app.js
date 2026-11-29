@@ -91,6 +91,41 @@
 
   let toastTimer = null;
   let chart = null;
+  let statsCache = [];
+  let persistTimer = null;
+
+  function scheduleSessionSave() {
+    if (!state.active || !state.levelId) return;
+    clearTimeout(persistTimer);
+    persistTimer = setTimeout(saveActiveSessionNow, 120);
+  }
+
+  function saveActiveSessionNow() {
+    if (!state.levelId) return;
+    const payload = {
+      levelId: state.levelId,
+      clientState: {
+        step: state.step,
+        sub5: state.sub5,
+        period: state.period,
+        cash: state.cash,
+        shares: state.shares,
+        lockedShares: state.lockedShares,
+        lockedOnStep: state.lockedOnStep,
+        costPrice: state.costPrice,
+        totalFee: state.totalFee,
+        startRefPrice: state.startRefPrice,
+        trades: state.trades,
+        drawings: chart ? chart.exportDrawings() : [],
+        settled: state.settled
+      }
+    };
+    fetch('/api/session/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
+  }
 
   // ---------- Utilities ----------
   function fmtMoney(n) {
@@ -399,6 +434,7 @@
       chart.setData(state.currentBars, state.limitPct, 'day', mapTradesToCurrentPeriod(state.currentBars), state.shares > 0 ? state.costPrice : null, null);
       refreshAccountUI();
       updatePlayPosUI();
+      saveActiveSessionNow();
     } catch (err) {
       showToast('开局失败：' + err.message, 'error', 3500);
     } finally {
@@ -435,6 +471,7 @@
       chart.setData(snap.bars, state.limitPct, period, mapTradesToCurrentPeriod(snap.bars), state.shares > 0 ? state.costPrice : null, dates);
       refreshAccountUI();
       updatePlayPosUI();
+      scheduleSessionSave();
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -487,6 +524,7 @@
       );
       refreshAccountUI();
       updatePlayPosUI();
+      saveActiveSessionNow();
 
       if (snap.atEnd) {
         showToast('已到达本关最后一根K线，可进行最后操作或点击「结算本关」', 'info', 3000);
@@ -615,6 +653,7 @@
       state.period === 'day' ? state.revealedDates : null
     );
     refreshAccountUI();
+    saveActiveSessionNow();
   }
 
   // ---------- Settlement & Technical Review ----------
@@ -755,15 +794,21 @@
         );
       });
 
-      // Persist stats
+      // Persist stats to both localStorage and backend data/profile.json
       recordRoundStats({
         retPct,
+        pnl: +pnl.toFixed(2),
+        initialCash: state.initialCash,
+        finalTotal: +finalTotal.toFixed(2),
         trades: state.trades.length,
         buys: buys.length,
         violations: violationBuys,
+        market: state.market,
+        mode: state.mode,
         ts: Date.now()
       });
 
+      saveActiveSessionNow();
       refreshOrderEstimate();
       updatePlayPosUI();
     } catch (err) {
@@ -839,10 +884,11 @@
     chart.setData([], null, 'day', [], null, null);
     refreshAccountUI();
     updatePlayPosUI();
+    fetch('/api/session/clear', { method: 'POST' }).catch(() => {});
   }
 
-  // ---------- Persistent Stats ----------
-  function loadStats() {
+  // ---------- Persistent Stats (Backed by Server data/profile.json + localStorage mirror) ----------
+  function loadLocalStats() {
     try {
       const raw = localStorage.getItem(STATS_KEY);
       const arr = raw ? JSON.parse(raw) : [];
@@ -852,15 +898,23 @@
     }
   }
 
+  function loadStats() {
+    return statsCache.length ? statsCache : loadLocalStats();
+  }
+
   function recordRoundStats(entry) {
-    const hist = loadStats();
-    hist.push(entry);
-    const trimmed = hist.slice(-100);
+    const hist = [...loadStats(), entry].slice(-500);
+    statsCache = hist;
     try {
-      localStorage.setItem(STATS_KEY, JSON.stringify(trimmed));
+      localStorage.setItem(STATS_KEY, JSON.stringify(hist));
     } catch {
       // ignore storage quota
     }
+    fetch('/api/profile/record', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry)
+    }).catch(() => {});
     renderStatsUI();
   }
 
@@ -928,6 +982,11 @@
     } catch {
       // ignore
     }
+    fetch('/api/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chartPrefs })
+    }).catch(() => {});
   }
 
   function syncSettingsModalInputs() {
@@ -1086,13 +1145,20 @@
     bar.style.top = `${floatBarState.top}px`;
   }
 
-  function applyTheme(theme) {
+  function applyTheme(theme, persistServer = true) {
     document.documentElement.setAttribute('data-theme', theme);
     $('btn-theme').textContent = theme === 'dark' ? '浅色版' : '经典黑';
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {
       // ignore
+    }
+    if (persistServer) {
+      fetch('/api/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme })
+      }).catch(() => {});
     }
     if (chart) {
       chart.render();
@@ -1194,6 +1260,7 @@
     $('btn-fullscreen').addEventListener('click', toggleFullscreen);
     window.addEventListener('chart-drawmode-change', e => syncDrawButtons(e.detail));
     window.addEventListener('chart-selection-change', e => updateFloatingDrawBar(e.detail));
+    window.addEventListener('chart-drawings-changed', () => scheduleSessionSave());
     window.addEventListener('chart-draw-step', e => {
       const { mode, step } = e.detail || {};
       if (mode === 'measure') {
@@ -1428,15 +1495,136 @@
     });
   }
 
+  // ---------- Hydrate Persistent Profile & Resume Active Session ----------
+  async function hydrateFromServer() {
+    // 1. Load persistent profile (P&L history + chart settings + theme)
+    try {
+      const r = await fetch('/api/profile');
+      if (r.ok) {
+        const prof = await r.json();
+        const localStats = loadLocalStats();
+        const serverStats = Array.isArray(prof.stats) ? prof.stats : [];
+        // Merge by timestamp so nothing from old localStorage is ever lost
+        const byTs = new Map();
+        for (const s of [...serverStats, ...localStats]) {
+          if (s && typeof s.retPct === 'number') byTs.set(s.ts || Math.random(), s);
+        }
+        const merged = [...byTs.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-500);
+        statsCache = merged;
+        try { localStorage.setItem(STATS_KEY, JSON.stringify(merged)); } catch {}
+        if (merged.length > serverStats.length) {
+          fetch('/api/profile', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stats: merged })
+          }).catch(() => {});
+        }
+        if (prof.chartPrefs) {
+          chartPrefs = { ...DEFAULT_CHART_PREFS, ...prof.chartPrefs };
+          syncChartOptions();
+        }
+        if (prof.theme) {
+          applyTheme(prof.theme, false);
+        }
+        renderStatsUI();
+      }
+    } catch {
+      renderStatsUI();
+    }
+
+    // 2. Seamlessly resume active in-progress round (including holdings, P&L, trades & drawings)
+    try {
+      const r = await fetch('/api/session/active');
+      if (!r.ok) return;
+      const data = await r.json();
+      if (!data || !data.active || !data.bars || !data.bars.length) return;
+
+      const cs = data.clientState || {};
+      state.active = true;
+      state.settled = false;
+      state.levelId = data.levelId;
+      state.market = data.market;
+      state.duration = data.duration;
+      state.fq = data.fq;
+      state.mode = data.mode;
+      state.difficulty = data.difficulty;
+      state.limitPct = data.limitPct;
+      state.startIdx = data.startIdx;
+      state.step = data.step || 0;
+      state.sub5 = data.sub5 || SUB5_PER_DAY;
+      state.clock = data.clock || '15:00';
+      state.totalSteps = Math.max(1, data.totalSteps || 120);
+      state.period = data.period || 'day';
+      state.dailyBars = data.dailyBars || data.bars;
+      state.currentBars = data.bars;
+      state.revealedDates = null;
+
+      state.initialCash = data.initialCash || 500000;
+      state.cash = typeof cs.cash === 'number' ? cs.cash : state.initialCash;
+      state.shares = cs.shares || 0;
+      state.lockedShares = cs.lockedShares || 0;
+      state.lockedOnStep = cs.lockedOnStep ?? -1;
+      state.costPrice = cs.costPrice || 0;
+      state.totalFee = cs.totalFee || 0;
+      state.trades = Array.isArray(cs.trades) ? cs.trades : [];
+      state.startRefPrice = cs.startRefPrice || state.dailyBars[state.startIdx]?.close || data.bars[0].close;
+
+      // Sync setup inputs so "下一关" uses the same parameters
+      $('sel-market').value = state.market;
+      $('inp-cash').value = state.initialCash;
+      $('sel-duration').value = state.duration;
+      $('sel-fq').value = state.fq;
+      $('sel-mode').value = state.mode;
+      $('sel-difficulty').value = state.difficulty;
+
+      const mBadge = $('market-badge');
+      mBadge.textContent = state.market === 'hk' ? '港股' : 'A股';
+      mBadge.className = 'ths-badge ' + (state.market === 'hk' ? 'badge-hk' : 'badge-a');
+      $('diff-badge').textContent = `${DIFF_LABELS[state.difficulty]} · ${MODE_LABELS[state.mode]}`;
+      $('rule-tag').textContent = state.market === 'hk' ? '港股 T+0 · 无涨跌停' : `A股 T+1 · ${state.limitPct || 10}%涨跌停`;
+
+      $('setup-card').classList.add('hidden');
+      $('result-card').classList.add('hidden');
+      $('trade-card').classList.remove('hidden');
+      $('empty-overlay').classList.add('hidden');
+
+      document.querySelectorAll('.period-tab').forEach(tab => {
+        tab.disabled = false;
+        tab.classList.toggle('active', tab.dataset.period === state.period);
+      });
+
+      const latest = getLatestDailyBar();
+      if (latest) $('inp-price').value = latest.close.toFixed(2);
+
+      chart.setData(
+        state.currentBars,
+        state.limitPct,
+        state.period,
+        mapTradesToCurrentPeriod(state.currentBars),
+        state.shares > 0 ? state.costPrice : null,
+        null
+      );
+      if (Array.isArray(cs.drawings) && cs.drawings.length) {
+        chart.importDrawings(cs.drawings);
+      }
+      refreshAccountUI();
+      updatePlayPosUI();
+      showToast('已自动恢复上次未结束关卡、持仓盈亏与画线进度', 'ok', 2800);
+    } catch {
+      // ignore resume error
+    }
+  }
+
   // ---------- Bootstrap ----------
   function init() {
     loadChartPrefs();
     chart = new window.KlineChart.ChartEngine($('main-chart'), $('sub-chart'), updateChartInfo);
     const savedTheme = localStorage.getItem(THEME_KEY) || 'dark';
-    applyTheme(savedTheme);
+    applyTheme(savedTheme, false);
     syncChartOptions();
     bindEvents();
     renderStatsUI();
+    hydrateFromServer();
   }
 
   document.addEventListener('DOMContentLoaded', init);
