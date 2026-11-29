@@ -418,27 +418,22 @@ window.KlineChart = (function () {
           if (this._distToSegment(x, y, x1, y1, ex, ey) <= 8) {
             return { drawing: d, part: 'body', handleIdx: -1 };
           }
-        } else if (d.type === 'measure' && d.points.length >= 3) {
-          const [pA, pB, pC] = d.points;
-          const xA = tx(pA.t), yA = py(pA.price);
-          const xB = tx(pB.t), yB = py(pB.price);
-          const xC = tx(pC.t), yC = py(pC.price);
-          if (Math.hypot(x - xA, y - yA) <= 9) return { drawing: d, part: 'handle', handleIdx: 0 };
-          if (Math.hypot(x - xB, y - yB) <= 9) return { drawing: d, part: 'handle', handleIdx: 1 };
-          if (Math.hypot(x - xC, y - yC) <= 9) return { drawing: d, part: 'handle', handleIdx: 2 };
-          if (
-            this._distToSegment(x, y, xA, yA, xB, yB) <= 8 ||
-            this._distToSegment(x, y, xB, yB, xC, yC) <= 8
-          ) {
+        } else if (d.type === 'measure' && d.points.length >= 2) {
+          const [p1, p2] = d.points;
+          const x1 = tx(p1.t), y1 = py(p1.price);
+          const x2 = tx(p2.t), y2 = py(p2.price);
+          if (Math.hypot(x - x1, y - y1) <= 10) return { drawing: d, part: 'handle', handleIdx: 0 };
+          if (Math.hypot(x - x2, y - y2) <= 10) return { drawing: d, part: 'handle', handleIdx: 1 };
+
+          const leftX = Math.min(x1, x2);
+          const rightX = Math.max(Math.max(x1, x2), leftX + 24);
+          const boxLow = Math.min(p1.price, p2.price);
+          const boxHigh = Math.max(p1.price, p2.price);
+          const delta = boxHigh - boxLow;
+          const topY = py(boxHigh + 2 * delta);
+          const botY = py(boxLow);
+          if (x >= leftX - 6 && x <= rightX + 6 && y >= Math.min(topY, botY) - 8 && y <= Math.max(topY, botY) + 8) {
             return { drawing: d, part: 'body', handleIdx: -1 };
-          }
-          const delta = pB.price - pA.price;
-          const ratios = [0, 0.618, 1.0, 1.382, 1.618, 2.0];
-          for (const r of ratios) {
-            const ry = py(pC.price + delta * r);
-            if (x >= xC - 8 && x <= plotW && Math.abs(y - ry) <= 7) {
-              return { drawing: d, part: 'body', handleIdx: -1 };
-            }
           }
         }
       }
@@ -460,6 +455,12 @@ window.KlineChart = (function () {
       if (d.type === 'hline') {
         ax = this.plot.w * 0.45;
         ay = py(d.points[0].price);
+      } else if (d.type === 'measure' && d.points.length >= 2) {
+        const xs = d.points.map(p => tx(p.t));
+        const boxLow = Math.min(d.points[0].price, d.points[1].price);
+        const boxHigh = Math.max(d.points[0].price, d.points[1].price);
+        ax = (xs[0] + xs[1]) / 2;
+        ay = py(boxHigh + 2 * (boxHigh - boxLow));
       } else if (d.points.length >= 2) {
         const xs = d.points.map(p => tx(p.t));
         const ys = d.points.map(p => py(p.price));
@@ -655,7 +656,7 @@ window.KlineChart = (function () {
           }
 
           this.pendingPoints.push(pt);
-          const needed = this.drawMode === 'measure' ? 3 : 2;
+          const needed = 2;
           if (this.pendingPoints.length >= needed) {
             const created = {
               id: `d_${this._drawIdSeq++}`,
@@ -1561,121 +1562,75 @@ window.KlineChart = (function () {
             ctx.fill();
           }
         }
-      } else if (d.type === 'measure') {
-        if (d.points.length === 2) {
-          // Step 1->2 preview: A -> B wave vector + live amplitude label
-          const [pA, pB] = d.points;
-          const xA = tx(pA.t), yA = py(pA.price);
-          const xB = tx(pB.t), yB = py(pB.price);
-          ctx.setLineDash([4, 3]);
-          ctx.beginPath();
-          ctx.moveTo(xA, yA);
-          ctx.lineTo(xB, yB);
-          ctx.stroke();
-          ctx.setLineDash([]);
+      } else if (d.type === 'measure' && d.points.length >= 2) {
+        // Exact Tonghuashun 2-point 度量目标线:
+        // Base box [boxLow, boxHigh] (warm brown fill + solid lines + price labels)
+        // + 100.00% band (green fill + dotted top line)
+        // + 200.00% band (teal-cyan fill + dotted top line)
+        const [p1, p2] = d.points;
+        const x1 = tx(p1.t), y1 = py(p1.price);
+        const x2 = tx(p2.t), y2 = py(p2.price);
+        const leftX = Math.min(x1, x2);
+        const rightX = Math.max(Math.max(x1, x2), leftX + 24);
+        const boxW = rightX - leftX;
 
-          const diff = pB.price - pA.price;
-          const pct = pA.price > 0 ? (diff / pA.price) * 100 : 0;
-          ctx.font = '10.5px Consolas, monospace';
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(`A→B: ${diff >= 0 ? '+' : ''}${fmtPrice(diff)} (${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)`, xB + 6, yB - 4);
-          this._drawHandle(ctx, xA, yA, col, d.locked);
-          this._drawHandle(ctx, xB, yB, col, d.locked);
-        } else if (d.points.length >= 3) {
-          // Complete 3-point 同花顺度量目标线 (A -> B baseline, C launch point -> Target projections)
-          const [pA, pB, pC] = d.points;
-          const xA = tx(pA.t), yA = py(pA.price);
-          const xB = tx(pB.t), yB = py(pB.price);
-          const xC = tx(pC.t), yC = py(pC.price);
-          const delta = pB.price - pA.price;
+        const boxLow = Math.min(p1.price, p2.price);
+        const boxHigh = Math.max(p1.price, p2.price);
+        const delta = Math.max(0.0001, boxHigh - boxLow);
+        const p100 = boxHigh + delta;
+        const p200 = boxHigh + 2 * delta;
 
-          // Subtle shaded zone between C (0%) and 100% equidistant target
-          const yTarget100 = py(pC.price + delta);
-          ctx.save();
-          ctx.globalAlpha = 0.08;
-          ctx.fillStyle = col;
-          ctx.fillRect(Math.max(0, xC), Math.min(yC, yTarget100), Math.max(0, plotW - Math.max(0, xC)), Math.abs(yTarget100 - yC));
-          ctx.restore();
+        const yLow = Math.floor(py(boxLow)) + 0.5;
+        const yHigh = Math.floor(py(boxHigh)) + 0.5;
+        const y100 = Math.floor(py(p100)) + 0.5;
+        const y200 = Math.floor(py(p200)) + 0.5;
 
-          // A -> B solid base vector
-          ctx.setLineDash(dash);
-          ctx.beginPath();
-          ctx.moveTo(xA, yA);
-          ctx.lineTo(xB, yB);
-          ctx.stroke();
+        // 1. Shaded translucent bands (exact Tonghuashun brown / green / teal fills)
+        ctx.fillStyle = 'rgba(148, 86, 40, 0.26)';
+        ctx.fillRect(leftX, yHigh, boxW, Math.max(1, yLow - yHigh));
 
-          // B -> C dashed pullback connector
-          ctx.setLineDash([4, 4]);
-          ctx.beginPath();
-          ctx.moveTo(xB, yB);
-          ctx.lineTo(xC, yC);
-          ctx.stroke();
+        ctx.fillStyle = 'rgba(30, 130, 68, 0.22)';
+        ctx.fillRect(leftX, y100, boxW, Math.max(1, yHigh - y100));
 
-          // Horizontal target projection lines from C rightward
-          const levels = [
-            { r: 0, tag: '0.0% (C)' },
-            { r: 0.618, tag: '61.8%' },
-            { r: 1.0, tag: '100.0% 目标' },
-            { r: 1.382, tag: '138.2%' },
-            { r: 1.618, tag: '161.8%' },
-            { r: 2.0, tag: '200.0%' }
-          ];
+        ctx.fillStyle = 'rgba(28, 122, 142, 0.24)';
+        ctx.fillRect(leftX, y200, boxW, Math.max(1, y100 - y200));
 
-          const lineStartX = Math.max(0, xC);
-          ctx.font = '10.5px Consolas, Microsoft YaHei, monospace';
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'bottom';
+        // 2. Solid base lines at boxHigh and boxLow (respects user dashed toggle if changed)
+        ctx.strokeStyle = col;
+        ctx.lineWidth = lw;
+        ctx.setLineDash(d.dashed ? [5, 4] : []);
+        ctx.beginPath();
+        ctx.moveTo(leftX, yHigh);
+        ctx.lineTo(rightX, yHigh);
+        ctx.moveTo(leftX, yLow);
+        ctx.lineTo(rightX, yLow);
+        ctx.stroke();
 
-          for (const lv of levels) {
-            const targetP = pC.price + delta * lv.r;
-            if (targetP <= 0) continue;
-            const ly = Math.floor(py(targetP)) + 0.5;
-            if (ly < MAIN_PAD_TOP - 8 || ly > ch - MAIN_PAD_BOT + 8) continue;
+        // 3. Bold dotted target lines at 100.00% and 200.00%
+        ctx.lineWidth = Math.max(1.8, lw + 0.4);
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(leftX, y100);
+        ctx.lineTo(rightX, y100);
+        ctx.moveTo(leftX, y200);
+        ctx.lineTo(rightX, y200);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-            const isMainTarget = lv.r === 1.0 || lv.r === 0;
-            ctx.save();
-            ctx.strokeStyle = col;
-            ctx.globalAlpha = isMainTarget ? 0.95 : 0.55;
-            ctx.lineWidth = isMainTarget ? Math.max(1.4, lw) : 1;
-            ctx.setLineDash(isMainTarget && !d.dashed ? [] : [4, 3]);
-            ctx.beginPath();
-            ctx.moveTo(lineStartX, ly);
-            ctx.lineTo(plotW, ly);
-            ctx.stroke();
+        // 4. Left-aligned crisp labels right underneath each horizontal line
+        ctx.font = '11px Consolas, Microsoft YaHei, monospace';
+        ctx.fillStyle = col;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        const lblX = leftX + 3;
+        ctx.fillText(`${fmtPrice(boxHigh)}`, lblX, yHigh + 3);
+        ctx.fillText(`${fmtPrice(boxLow)}`, lblX, yLow + 3);
+        ctx.fillText(`100.00%  ${fmtPrice(p100)}`, lblX, y100 + 3);
+        ctx.fillText(`200.00%  ${fmtPrice(p200)}`, lblX, y200 + 3);
 
-            const gainPct = pC.price > 0 ? ((targetP - pC.price) / pC.price) * 100 : 0;
-            const gSign = gainPct >= 0 ? '+' : '';
-            const txt = lv.r === 0
-              ? `${lv.tag} ${fmtPrice(targetP)}`
-              : `${lv.tag}  ${fmtPrice(targetP)} (${gSign}${gainPct.toFixed(1)}%)`;
-            ctx.globalAlpha = isMainTarget ? 1 : 0.85;
-            ctx.fillStyle = col;
-            ctx.fillText(txt, Math.min(plotW - 145, lineStartX + 6), ly - 2);
-            ctx.restore();
-          }
-
-          // Anchor labels A, B, C
-          ctx.font = 'bold 10px Consolas, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'bottom';
-          ctx.fillStyle = col;
-          ctx.fillText('A', xA, yA - 6);
-          ctx.fillText('B', xB, yB - 6);
-          ctx.fillText('C', xC, yC - 6);
-
-          if (isSel) {
-            this._drawHandle(ctx, xA, yA, col, d.locked);
-            this._drawHandle(ctx, xB, yB, col, d.locked);
-            this._drawHandle(ctx, xC, yC, col, d.locked);
-          } else {
-            for (const [ax, ay] of [[xA, yA], [xB, yB], [xC, yC]]) {
-              ctx.beginPath();
-              ctx.arc(ax, ay, 2.6, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-        }
+        // 5. Anchor dots (black center with gold/color ring, matching screenshot)
+        this._drawHandle(ctx, x1, y1, col, d.locked);
+        this._drawHandle(ctx, x2, y2, col, d.locked);
       }
 
       ctx.restore();

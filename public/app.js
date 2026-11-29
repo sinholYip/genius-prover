@@ -1020,7 +1020,7 @@
     $('btn-draw-measure').addEventListener('click', () => {
       const m = chart.setDrawMode('measure');
       syncDrawButtons(m);
-      if (m) showToast('度量目标线：依次点击 3 个点（1.波段起点A → 2.终点B → 3.起涨回调点C）', 'info', 3200);
+      if (m) showToast('度量目标线：点击两点确定基准区间，自动生成 100.00% / 200.00% 目标位', 'info', 2600);
     });
     $('btn-draw-magnet').addEventListener('click', () => {
       const on = chart.setMagnet(!chart.magnetEnabled);
