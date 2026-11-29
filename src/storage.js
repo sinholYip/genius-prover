@@ -7,11 +7,25 @@ const DATA_DIR = path.join(__dirname, '..', 'data');
 const PROFILE_PATH = path.join(DATA_DIR, 'profile.json');
 const ACTIVE_SESSION_PATH = path.join(DATA_DIR, 'active-session.json');
 
+const DEFAULT_BASE_CAPITAL = 500000;
+
 const DEFAULT_PROFILE = {
   theme: 'dark',
   chartPrefs: null,
+  baseCapital: DEFAULT_BASE_CAPITAL,
+  accountEquity: DEFAULT_BASE_CAPITAL,
   stats: [] // [{ retPct, pnl, initialCash, finalTotal, trades, buys, violations, market, mode, ts }]
 };
+
+function computeCompoundedEquity(baseCapital, stats) {
+  let eq = Number(baseCapital) > 0 ? Number(baseCapital) : DEFAULT_BASE_CAPITAL;
+  for (const s of stats || []) {
+    if (s && Number.isFinite(s.retPct)) {
+      eq = eq * (1 + s.retPct / 100);
+    }
+  }
+  return Math.max(10000, +eq.toFixed(2));
+}
 
 function ensureDataDir() {
   try {
@@ -51,19 +65,36 @@ function loadProfile() {
   if (!data || typeof data !== 'object') {
     return { ...DEFAULT_PROFILE, stats: [] };
   }
+  const stats = Array.isArray(data.stats) ? data.stats : [];
+  const baseCapital = Number.isFinite(data.baseCapital) && data.baseCapital > 0 ? data.baseCapital : DEFAULT_BASE_CAPITAL;
+  const accountEquity = Number.isFinite(data.accountEquity) && data.accountEquity > 0
+    ? +data.accountEquity.toFixed(2)
+    : computeCompoundedEquity(baseCapital, stats);
   return {
     theme: data.theme === 'light' ? 'light' : 'dark',
     chartPrefs: data.chartPrefs && typeof data.chartPrefs === 'object' ? data.chartPrefs : null,
-    stats: Array.isArray(data.stats) ? data.stats : []
+    baseCapital,
+    accountEquity,
+    stats
   };
 }
 
 function saveProfile(patch) {
   const cur = loadProfile();
+  const nextStats = Array.isArray(patch.stats) ? patch.stats.slice(-500) : cur.stats;
+  const nextBase = Number.isFinite(patch.baseCapital) && patch.baseCapital > 0 ? patch.baseCapital : cur.baseCapital;
+  let nextEquity = cur.accountEquity;
+  if (Number.isFinite(patch.accountEquity) && patch.accountEquity > 0) {
+    nextEquity = +patch.accountEquity.toFixed(2);
+  } else if (Array.isArray(patch.stats)) {
+    nextEquity = computeCompoundedEquity(nextBase, nextStats);
+  }
   const next = {
     theme: patch.theme === 'light' || patch.theme === 'dark' ? patch.theme : cur.theme,
     chartPrefs: patch.chartPrefs !== undefined ? patch.chartPrefs : cur.chartPrefs,
-    stats: Array.isArray(patch.stats) ? patch.stats.slice(-500) : cur.stats
+    baseCapital: nextBase,
+    accountEquity: nextEquity,
+    stats: nextStats
   };
   safeWriteJson(PROFILE_PATH, next);
   return next;
@@ -71,12 +102,16 @@ function saveProfile(patch) {
 
 function appendStatRecord(entry) {
   const cur = loadProfile();
-  // Deduplicate by timestamp if already recorded
   if (entry.ts && cur.stats.some(s => s.ts === entry.ts)) {
     return cur;
   }
   cur.stats.push(entry);
   cur.stats = cur.stats.slice(-500);
+  if (Number.isFinite(entry.finalTotal) && entry.finalTotal > 0) {
+    cur.accountEquity = Math.max(10000, +entry.finalTotal.toFixed(2));
+  } else if (Number.isFinite(entry.retPct)) {
+    cur.accountEquity = Math.max(10000, +(cur.accountEquity * (1 + entry.retPct / 100)).toFixed(2));
+  }
   safeWriteJson(PROFILE_PATH, cur);
   return cur;
 }

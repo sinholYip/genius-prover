@@ -102,6 +102,8 @@
   let toastTimer = null;
   let chart = null;
   let statsCache = [];
+  let profileBaseCapital = 500000;
+  let profileAccountEquity = 500000;
   let persistTimer = null;
 
   function scheduleSessionSave() {
@@ -239,12 +241,39 @@
   function refreshAccountUI() {
     const latest = getLatestDailyBar();
     const price = latest ? latest.close : 0;
+
+    // When idle on setup screen (between rounds), show real persisted compounded account capital & total P&L!
+    if (!state.active) {
+      const eq = profileAccountEquity > 0 ? profileAccountEquity : 500000;
+      const base = profileBaseCapital > 0 ? profileBaseCapital : 500000;
+      const cumPnl = eq - base;
+      const cumPct = base > 0 ? (cumPnl / base) * 100 : 0;
+      const sign = cumPnl > 0 ? '+' : '';
+
+      $('lbl-total').textContent = '账户总资产';
+      $('lbl-cash').textContent = '可用资金';
+      $('lbl-pnl').textContent = '累计盈亏';
+      $('val-total').textContent = fmtMoney(eq);
+      $('val-cash').textContent = fmtMoney(eq);
+      $('val-mv').textContent = '0.00';
+
+      const pnlEl = $('val-pnl');
+      pnlEl.textContent = `${sign}${fmtMoney(cumPnl)} (${sign}${cumPct.toFixed(2)}%)`;
+      pnlEl.className = 'acct-val num ' + (cumPnl > 0.005 ? 'up' : cumPnl < -0.005 ? 'down' : 'flat');
+      $('pos-info').textContent = '未持仓（下关将自动延续当前账户资金）';
+      $('margin-info').classList.add('hidden');
+      $('order-price-tag').textContent = '现价 --';
+      refreshOrderEstimate();
+      return;
+    }
+
     const m = getMarginMetrics(price);
     const pnl = m.equity - state.initialCash;
     const pnlPct = state.initialCash > 0 ? (pnl / state.initialCash) * 100 : 0;
 
     $('lbl-total').textContent = state.leverage > 1 ? '自有净资产' : '总资产';
     $('lbl-cash').textContent = state.leverage > 1 ? '可用额度' : '可用资金';
+    $('lbl-pnl').textContent = '浮动盈亏';
 
     $('val-total').textContent = fmtMoney(m.equity);
     $('val-cash').textContent = fmtMoney(state.leverage > 1 ? m.buyingPower : state.cash);
@@ -999,12 +1028,16 @@
         );
       });
 
+      // Update persistent compounded account equity so next round / new tab starts from real ending balance!
+      profileAccountEquity = Math.max(10000, +finalTotal.toFixed(2));
+      $('inp-cash').value = Math.round(profileAccountEquity);
+
       // Persist stats to both localStorage and backend data/profile.json
       recordRoundStats({
         retPct,
         pnl: +pnl.toFixed(2),
         initialCash: state.initialCash,
-        finalTotal: +finalTotal.toFixed(2),
+        finalTotal: profileAccountEquity,
         trades: state.trades.length,
         buys: buys.length,
         violations: violationBuys,
@@ -1090,6 +1123,7 @@
     $('chart-info').textContent = '请在右侧「开局设置」中点击「开始本关」进入盲测训练';
     $('ma-legend').textContent = '';
     document.querySelectorAll('.period-tab').forEach(tab => (tab.disabled = true));
+    $('inp-cash').value = Math.round(profileAccountEquity > 0 ? profileAccountEquity : 500000);
     chart.clearDrawings();
     chart.setData([], null, 'day', [], null, null);
     refreshAccountUI();
@@ -1721,6 +1755,9 @@
         }
         const merged = [...byTs.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-500);
         statsCache = merged;
+        profileBaseCapital = Number.isFinite(prof.baseCapital) && prof.baseCapital > 0 ? prof.baseCapital : 500000;
+        profileAccountEquity = Number.isFinite(prof.accountEquity) && prof.accountEquity > 0 ? prof.accountEquity : profileBaseCapital;
+        $('inp-cash').value = Math.round(profileAccountEquity);
         try { localStorage.setItem(STATS_KEY, JSON.stringify(merged)); } catch {}
         if (merged.length > serverStats.length) {
           fetch('/api/profile', {
@@ -1737,9 +1774,11 @@
           applyTheme(prof.theme, false);
         }
         renderStatsUI();
+        refreshAccountUI();
       }
     } catch {
       renderStatsUI();
+      refreshAccountUI();
     }
 
     // 2. Seamlessly resume active in-progress round (including holdings, P&L, trades & drawings)
