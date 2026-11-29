@@ -30,6 +30,24 @@
   const SUB5_PER_DAY = 48;
   const STATS_KEY = 'ths_zhixing_stats_v1';
   const THEME_KEY = 'ths_zhixing_theme_v1';
+  const CHART_PREFS_KEY = 'ths_chart_prefs_v1';
+
+  const DEFAULT_CHART_PREFS = {
+    clickToggleCrosshair: true,
+    tooltipMode: 'normal',
+    upColor: '#df3c3c',
+    downColor: '#1cc25d',
+    limitUpColorOn: true,
+    limitDownColorOn: true,
+    brokenUpColorOn: true,
+    priedDownColorOn: false,
+    limitUpColor: '#ffd000',
+    limitDownColor: '#9b4dff',
+    brokenUpColor: '#f272bc',
+    priedDownColor: '#a8b4f8'
+  };
+
+  let chartPrefs = { ...DEFAULT_CHART_PREFS };
 
   const $ = id => document.getElementById(id);
 
@@ -887,6 +905,67 @@
   }
 
   // ---------- Indicator & Controls Sync ----------
+  function loadChartPrefs() {
+    try {
+      const raw = localStorage.getItem(CHART_PREFS_KEY);
+      if (raw) chartPrefs = { ...DEFAULT_CHART_PREFS, ...JSON.parse(raw) };
+    } catch {
+      chartPrefs = { ...DEFAULT_CHART_PREFS };
+    }
+  }
+
+  function saveChartPrefs() {
+    try {
+      localStorage.setItem(CHART_PREFS_KEY, JSON.stringify(chartPrefs));
+    } catch {
+      // ignore
+    }
+  }
+
+  function syncSettingsModalInputs() {
+    $('stg-click-cross').checked = !!chartPrefs.clickToggleCrosshair;
+    $('stg-tooltip-mode').value = chartPrefs.tooltipMode || 'normal';
+    $('stg-up-color').value = chartPrefs.upColor;
+    $('stg-down-color').value = chartPrefs.downColor;
+    $('stg-limit-up').checked = !!chartPrefs.limitUpColorOn;
+    $('stg-limit-down').checked = !!chartPrefs.limitDownColorOn;
+    $('stg-broken-up').checked = !!chartPrefs.brokenUpColorOn;
+    $('stg-pried-down').checked = !!chartPrefs.priedDownColorOn;
+    $('stg-limit-up-col').value = chartPrefs.limitUpColor;
+    $('stg-limit-down-col').value = chartPrefs.limitDownColor;
+    $('stg-broken-up-col').value = chartPrefs.brokenUpColor;
+    $('stg-pried-down-col').value = chartPrefs.priedDownColor;
+    updateSettingsPreview();
+  }
+
+  function updateSettingsPreview() {
+    const up = $('stg-up-color').value;
+    const dn = $('stg-down-color').value;
+    $('prev-up-wick').setAttribute('stroke', up);
+    $('prev-up-body').setAttribute('fill', up);
+    $('prev-dn-wick').setAttribute('stroke', dn);
+    $('prev-dn-body').setAttribute('fill', dn);
+  }
+
+  function applySettingsFromModal() {
+    chartPrefs = {
+      clickToggleCrosshair: $('stg-click-cross').checked,
+      tooltipMode: $('stg-tooltip-mode').value,
+      upColor: $('stg-up-color').value,
+      downColor: $('stg-down-color').value,
+      limitUpColorOn: $('stg-limit-up').checked,
+      limitDownColorOn: $('stg-limit-down').checked,
+      brokenUpColorOn: $('stg-broken-up').checked,
+      priedDownColorOn: $('stg-pried-down').checked,
+      limitUpColor: $('stg-limit-up-col').value,
+      limitDownColor: $('stg-limit-down-col').value,
+      brokenUpColor: $('stg-broken-up-col').value,
+      priedDownColor: $('stg-pried-down-col').value
+    };
+    saveChartPrefs();
+    syncChartOptions();
+  }
+
   function syncChartOptions() {
     if (!chart) return;
     chart.setOptions({
@@ -896,9 +975,9 @@
       ma60: $('ma60-check').checked,
       boll: $('boll-check').checked,
       gap: $('gap-check').checked,
-      colorblind: false,
       limit: $('limit-check').checked,
-      difficulty: state.difficulty
+      difficulty: state.difficulty,
+      ...chartPrefs
     });
   }
 
@@ -1078,6 +1157,31 @@
       chart.clearDrawings();
       showToast('已清除全部跨周期画线', 'info', 1600);
     });
+    $('btn-chart-settings').addEventListener('click', () => {
+      syncSettingsModalInputs();
+      $('settings-modal').classList.remove('hidden');
+    });
+    const closeSettings = () => $('settings-modal').classList.add('hidden');
+    $('btn-settings-close').addEventListener('click', closeSettings);
+    $('btn-settings-ok').addEventListener('click', () => {
+      applySettingsFromModal();
+      closeSettings();
+    });
+    $('settings-modal').addEventListener('click', e => {
+      if (e.target === $('settings-modal')) closeSettings();
+    });
+    $('btn-settings-reset').addEventListener('click', () => {
+      chartPrefs = { ...DEFAULT_CHART_PREFS };
+      saveChartPrefs();
+      syncSettingsModalInputs();
+      syncChartOptions();
+      showToast('已恢复默认图表与日K变色设置', 'info', 1600);
+    });
+    ['stg-click-cross', 'stg-tooltip-mode', 'stg-up-color', 'stg-down-color', 'stg-limit-up', 'stg-limit-down', 'stg-broken-up', 'stg-pried-down', 'stg-limit-up-col', 'stg-limit-down-col', 'stg-broken-up-col', 'stg-pried-down-col']
+      .forEach(id => $(id).addEventListener('input', () => {
+        updateSettingsPreview();
+        applySettingsFromModal();
+      }));
     $('btn-fullscreen').addEventListener('click', toggleFullscreen);
     window.addEventListener('chart-drawmode-change', e => syncDrawButtons(e.detail));
     window.addEventListener('chart-selection-change', e => updateFloatingDrawBar(e.detail));
@@ -1317,9 +1421,11 @@
 
   // ---------- Bootstrap ----------
   function init() {
+    loadChartPrefs();
     chart = new window.KlineChart.ChartEngine($('main-chart'), $('sub-chart'), updateChartInfo);
     const savedTheme = localStorage.getItem(THEME_KEY) || 'dark';
     applyTheme(savedTheme);
+    syncChartOptions();
     bindEvents();
     renderStatsUI();
   }

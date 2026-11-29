@@ -61,6 +61,7 @@
           <button type="button" id="btn-draw-magnet" class="tool-btn active" title="开启/关闭K线高低开收自动吸附">吸附</button>
           <button type="button" id="btn-draw-clear" class="tool-btn" title="清除全部画线">清线</button>
           <span class="toolbar-sep"></span>
+          <button type="button" id="btn-chart-settings" class="tool-btn" title="图表操作、K线样式与日K变色设置">设置</button>
           <button type="button" id="btn-fullscreen" class="tool-btn" title="全屏切换 (F)">全屏</button>
         </div>
       </div>
@@ -440,6 +441,79 @@
       </section>
     </aside>
   </main>
+
+  <!-- 同花顺风格图表设置弹窗 -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="图表设置">
+    <div class="settings-dialog">
+      <div class="settings-header">
+        <span>图表与 K 线设置</span>
+        <button type="button" id="btn-settings-close" class="settings-close" title="关闭">✕</button>
+      </div>
+      <div class="settings-body">
+        <div class="stg-section">
+          <div class="stg-row">
+            <span class="stg-label">图表操作：</span>
+            <label class="stg-check"><input type="checkbox" id="stg-click-cross" checked /> 单击鼠标左键控制十字线显隐</label>
+          </div>
+          <div class="stg-row">
+            <span class="stg-label">十字线信息浮窗</span>
+            <select id="stg-tooltip-mode" class="stg-select">
+              <option value="normal" selected>常规</option>
+              <option value="hide">隐藏</option>
+            </select>
+          </div>
+          <div class="stg-hint">鼠标左键拖动图表，Shift+鼠标左键测距，鼠标右键拖动区间统计</div>
+        </div>
+
+        <div class="stg-divider"></div>
+
+        <div class="stg-section">
+          <div class="stg-kline-wrap">
+            <div class="stg-kline-cols">
+              <div class="stg-row">
+                <span class="stg-label">K线样式：</span>
+                <label class="stg-color-item"><input type="color" id="stg-up-color" value="#df3c3c" /> 上涨</label>
+                <label class="stg-color-item"><input type="color" id="stg-down-color" value="#1cc25d" /> 下跌</label>
+              </div>
+              <div class="stg-row">
+                <span class="stg-label">日K变色：</span>
+                <label class="stg-check"><input type="checkbox" id="stg-limit-up" checked /> 涨停变色</label>
+                <input type="color" id="stg-limit-up-col" class="stg-col-pick" value="#ffd000" />
+              </div>
+              <div class="stg-row">
+                <span class="stg-label"></span>
+                <label class="stg-check"><input type="checkbox" id="stg-limit-down" checked /> 跌停变色</label>
+                <input type="color" id="stg-limit-down-col" class="stg-col-pick" value="#9b4dff" />
+              </div>
+              <div class="stg-row">
+                <span class="stg-label"></span>
+                <label class="stg-check"><input type="checkbox" id="stg-broken-up" checked /> 炸板变色</label>
+                <input type="color" id="stg-broken-up-col" class="stg-col-pick" value="#f272bc" />
+              </div>
+              <div class="stg-row">
+                <span class="stg-label"></span>
+                <label class="stg-check"><input type="checkbox" id="stg-pried-down" /> 翘板变色</label>
+                <input type="color" id="stg-pried-down-col" class="stg-col-pick" value="#a8b4f8" />
+              </div>
+            </div>
+
+            <div class="stg-preview" id="stg-preview" aria-hidden="true">
+              <svg viewBox="0 0 80 76" width="80" height="76">
+                <line id="prev-up-wick" x1="25" y1="8" x2="25" y2="68" stroke="#df3c3c" stroke-width="1.5"/>
+                <rect id="prev-up-body" x="18" y="20" width="14" height="36" fill="#df3c3c"/>
+                <line id="prev-dn-wick" x1="55" y1="8" x2="55" y2="68" stroke="#1cc25d" stroke-width="1.5"/>
+                <rect id="prev-dn-body" x="48" y="20" width="14" height="36" fill="#1cc25d"/>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-footer">
+        <button type="button" id="btn-settings-reset" class="tool-btn">恢复默认</button>
+        <button type="button" id="btn-settings-ok" class="btn-stg-ok">确定</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 移动端底部快捷操盘栏 -->
   <div class="mobile-bar" id="mobile-bar">

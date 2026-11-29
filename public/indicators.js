@@ -186,17 +186,25 @@ window.Indicators = (function () {
       }
     }
 
-    // Per-bar limit-up / limit-down detection
+    // Per-bar limit-up (涨停) / limit-down (跌停) / broken limit-up (炸板) / pried limit-down (翘板) detection
     const signals = new Array(len);
     for (let i = 0; i < len; i++) {
       const b = bars[i];
       const prev = i > 0 ? bars[i - 1] : null;
-      let limit = null; // 'up' | 'down'
+      let limit = null; // 'up' | 'down' | 'brokenUp' | 'priedDown'
       if (limitPct && prev && prev.close > 0) {
-        const upPrice = prev.close * (1 + limitPct / 100);
-        const dnPrice = prev.close * (1 - limitPct / 100);
-        if (b.close >= upPrice - Math.max(0.015, prev.close * 0.002)) limit = 'up';
-        else if (b.close <= dnPrice + Math.max(0.015, prev.close * 0.002)) limit = 'down';
+        const eps = Math.max(0.012, prev.close * 0.0018);
+        const upPrice = +(prev.close * (1 + limitPct / 100)).toFixed(2);
+        const dnPrice = +(prev.close * (1 - limitPct / 100)).toFixed(2);
+        const hitUp = b.high >= upPrice - eps;
+        const closeUp = b.close >= upPrice - eps;
+        const hitDn = b.low <= dnPrice + eps;
+        const closeDn = b.close <= dnPrice + eps;
+
+        if (closeUp) limit = 'up';
+        else if (closeDn) limit = 'down';
+        else if (hitUp) limit = 'brokenUp';   // 炸板：盘中触及涨停但未封住
+        else if (hitDn) limit = 'priedDown';  // 翘板：盘中触及跌停但被翘开
       }
       signals[i] = { limit };
     }

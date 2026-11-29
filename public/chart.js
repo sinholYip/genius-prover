@@ -5,10 +5,10 @@ window.KlineChart = (function () {
   const MAIN_PAD_TOP = 18;
   const MAIN_PAD_BOT = 22;
 
-  function getThemeColors(isColorblind) {
+  function getThemeColors(opts = {}) {
     const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    const up = isColorblind ? (isLight ? '#1e6ec4' : '#3b8ce2') : (isLight ? '#dc3535' : '#df3c3c');
-    const down = isColorblind ? (isLight ? '#d97706' : '#e68a2e') : (isLight ? '#13a14b' : '#1cc25d');
+    const up = opts.upColor || (isLight ? '#dc3535' : '#df3c3c');
+    const down = opts.downColor || (isLight ? '#13a14b' : '#1cc25d');
     return {
       isLight,
       bg: isLight ? '#ffffff' : '#151515',
@@ -33,8 +33,10 @@ window.KlineChart = (function () {
       boll: '#a88424',
       gapFill: isLight ? 'rgba(130, 130, 130, 0.16)' : 'rgba(155, 155, 155, 0.16)',
       gapText: isLight ? '#666666' : '#9e9e9e',
-      limitUp: '#e5b83b',
-      limitDown: '#a864e8',
+      limitUp: opts.limitUpColor || '#ffd000',
+      limitDown: opts.limitDownColor || '#9b4dff',
+      brokenUp: opts.brokenUpColor || '#f272bc',
+      priedDown: opts.priedDownColor || '#a8b4f8',
       costLine: '#d9a726',
       drawLine: '#3ca8dc'
     };
@@ -82,19 +84,36 @@ window.KlineChart = (function () {
       this.visibleCount = 85;
       this.rightOffset = 0; // 0 = pinned to latest bar
 
-      // Display toggles
+      // Display toggles & Tonghuashun chart preferences
       this.opts = {
         ma5: true, ma10: true, ma20: true, ma60: false,
-        boll: false, gap: true, colorblind: false, limit: true,
+        boll: false, gap: true, limit: true,
         difficulty: 'full',
-        sub1: 'VOL', sub2: 'MACD'
+        sub1: 'VOL', sub2: 'MACD',
+        clickToggleCrosshair: true,
+        tooltipMode: 'normal', // 'normal' | 'hide'
+        upColor: '#df3c3c',
+        downColor: '#1cc25d',
+        limitUpColorOn: true,
+        limitDownColorOn: true,
+        brokenUpColorOn: true,
+        priedDownColorOn: false,
+        limitUpColor: '#ffd000',
+        limitDownColor: '#9b4dff',
+        brokenUpColor: '#f272bc',
+        priedDownColor: '#a8b4f8'
       };
 
-      // Crosshair & drag state
+      // Crosshair, Shift-ruler, right-click range stats & drag state
+      this.crosshairVisible = true;
       this.mouse = { inside: false, x: 0, y: 0, canvas: null, barIdx: -1 };
       this.dragging = false;
       this.dragStartX = 0;
+      this.dragStartY = 0;
+      this.dragMoved = false;
       this.dragStartOffset = 0;
+      this.shiftRuler = null; // { startIdx, startPrice, endIdx, endPrice, active }
+      this.rangeStats = null; // { startIdx, endIdx, active }
 
       // Unified cross-timeframe drawings:
       // [{ id, type: 'hline'|'tline'|'ray'|'measure', points:[{t,price}], color, lineWidth, dashed, locked }]
@@ -195,11 +214,14 @@ window.KlineChart = (function () {
     }
 
     deselectDrawing() {
-      if (!this.selectedDrawingId && !this.drawMode) return;
+      const had = this.selectedDrawingId || this.drawMode || this.shiftRuler || this.rangeStats;
+      if (!had) return;
       this.selectedDrawingId = null;
       this.drawMode = null;
       this.pendingPoints = [];
       this.snapPreview = null;
+      this.shiftRuler = null;
+      this.rangeStats = null;
       window.dispatchEvent(new CustomEvent('chart-drawmode-change', { detail: null }));
       this._emitSelection();
       this.render();
@@ -562,9 +584,26 @@ window.KlineChart = (function () {
           return;
         }
 
+        // 1b. Shift + Left-drag ruler measurement
+        if (this.shiftRuler && this.shiftRuler.active && canvasName === 'main') {
+          this.shiftRuler.endIdx = this._xToBarIdx(x);
+          this.shiftRuler.endPrice = this._yToPrice(y);
+          this.render();
+          return;
+        }
+
+        // 1c. Right-click drag range statistics
+        if (this.rangeStats && this.rangeStats.active && canvasName === 'main') {
+          this.rangeStats.endIdx = this._xToBarIdx(x);
+          this.render();
+          return;
+        }
+
         // 2. Panning chart canvas
         if (this.dragging && canvasName === 'main') {
           const dx = x - this.dragStartX;
+          const dy = y - this.dragStartY;
+          if (Math.hypot(dx, dy) >= 4) this.dragMoved = true;
           const barDelta = Math.round(dx / Math.max(2, this.plot.stepX));
           const maxOff = Math.max(0, this.bars.length - Math.min(this.visibleCount, this.bars.length));
           this.rightOffset = Math.max(0, Math.min(maxOff, this.dragStartOffset + barDelta));
@@ -620,12 +659,42 @@ window.KlineChart = (function () {
       this.mainCanvas.addEventListener('mouseleave', handleLeave);
       this.subCanvas.addEventListener('mouseleave', handleLeave);
 
+      this.mainCanvas.addEventListener('contextmenu', e => {
+        e.preventDefault();
+      });
+
       this.mainCanvas.addEventListener('mousedown', e => {
-        if (!this.bars.length || e.button !== 0) return;
+        if (!this.bars.length) return;
         const rect = this.mainCanvas.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
         if (x > this.plot.w) return;
+
+        // Right mouse button: start 区间统计 (Range Statistics)
+        if (e.button === 2) {
+          const idx = this._xToBarIdx(x);
+          this.shiftRuler = null;
+          this.rangeStats = { startIdx: idx, endIdx: idx, active: true };
+          this.render();
+          return;
+        }
+
+        if (e.button !== 0) return;
+
+        // Clear any existing range stats or ruler on new left click
+        if (this.rangeStats || this.shiftRuler) {
+          this.rangeStats = null;
+          this.shiftRuler = null;
+        }
+
+        // Shift + Left mouse: start 测距 (Ruler)
+        if (e.shiftKey && !this.drawMode) {
+          const idx = this._xToBarIdx(x);
+          const p = this._yToPrice(y);
+          this.shiftRuler = { startIdx: idx, startPrice: p, endIdx: idx, endPrice: p, active: true };
+          this.render();
+          return;
+        }
 
         // 1. Active drawing tool placement
         if (this.drawMode) {
@@ -702,7 +771,7 @@ window.KlineChart = (function () {
           return;
         }
 
-        // 3. Clicked empty space -> deselect & pan
+        // 3. Clicked empty space -> deselect & prepare pan / click-toggle-crosshair
         if (this.selectedDrawingId) {
           this.selectedDrawingId = null;
           this._emitSelection();
@@ -710,11 +779,34 @@ window.KlineChart = (function () {
         }
         this.dragging = true;
         this.dragStartX = x;
+        this.dragStartY = y;
+        this.dragMoved = false;
         this.dragStartOffset = this.rightOffset;
       });
 
       window.addEventListener('mouseup', () => {
-        this.dragging = false;
+        if (this.dragging) {
+          const wasClick = !this.dragMoved;
+          this.dragging = false;
+          if (wasClick && this.opts.clickToggleCrosshair && !this.drawMode) {
+            this.crosshairVisible = !this.crosshairVisible;
+            this.render();
+          }
+        }
+        if (this.shiftRuler && this.shiftRuler.active) {
+          this.shiftRuler.active = false;
+          if (this.shiftRuler.startIdx === this.shiftRuler.endIdx && Math.abs(this.shiftRuler.startPrice - this.shiftRuler.endPrice) < 1e-4) {
+            this.shiftRuler = null;
+          }
+          this.render();
+        }
+        if (this.rangeStats && this.rangeStats.active) {
+          this.rangeStats.active = false;
+          if (this.rangeStats.startIdx === this.rangeStats.endIdx) {
+            this.rangeStats = null;
+          }
+          this.render();
+        }
         if (this.dragDrawing) {
           this.dragDrawing = null;
           this.snapPreview = null;
@@ -734,7 +826,7 @@ window.KlineChart = (function () {
     }
 
     render() {
-      const colors = getThemeColors(this.opts.colorblind);
+      const colors = getThemeColors(this.opts);
       this._renderMain(colors);
       this._renderSub(colors);
     }
@@ -896,7 +988,15 @@ window.KlineChart = (function () {
         const sig = this.ind.signals[i];
         const x = px(i);
         const isUp = b.close >= b.open;
-        const col = isUp ? C.up : C.down;
+        let col = isUp ? C.up : C.down;
+
+        // 日K变色：涨停黄 / 跌停紫 / 炸板粉 / 翘板淡紫（实心整根变色，完全对齐同花顺设置）
+        if (this.opts.limit && this.period === 'day' && sig && sig.limit) {
+          if (sig.limit === 'up' && this.opts.limitUpColorOn) col = C.limitUp;
+          else if (sig.limit === 'down' && this.opts.limitDownColorOn) col = C.limitDown;
+          else if (sig.limit === 'brokenUp' && this.opts.brokenUpColorOn) col = C.brokenUp;
+          else if (sig.limit === 'priedDown' && this.opts.priedDownColorOn) col = C.priedDown;
+        }
 
         const yH = py(b.high);
         const yL = py(b.low);
@@ -914,18 +1014,11 @@ window.KlineChart = (function () {
         ctx.lineTo(wx, yL);
         ctx.stroke();
 
-        // Solid filled body (exact Tonghuashun 远航版 style)
+        // Solid filled body (exact Tonghuashun style)
         const bx = Math.floor(x - candleW / 2);
         const bw = Math.max(1, Math.floor(candleW));
         ctx.fillStyle = col;
         ctx.fillRect(bx, bodyTop, bw, bodyH);
-
-        // Limit-Up / Limit-Down highlight outline
-        if (this.opts.limit && sig && sig.limit) {
-          ctx.strokeStyle = sig.limit === 'up' ? C.limitUp : C.limitDown;
-          ctx.lineWidth = 1.4;
-          ctx.strokeRect(bx - 0.5, bodyTop - 0.5, bw + 1, bodyH + 1);
-        }
       }
 
       // Visible High / Low callout arrows (exact Tonghuashun ← 1.517 style)
@@ -1050,6 +1143,107 @@ window.KlineChart = (function () {
         ctx.restore();
       }
 
+      // 8. Shift + Left-drag Ruler (测距) & Right-click Range Statistics (区间统计)
+      if (this.shiftRuler) {
+        const sr = this.shiftRuler;
+        const rx1 = px(sr.startIdx), ry1 = py(sr.startPrice);
+        const rx2 = px(sr.endIdx), ry2 = py(sr.endPrice);
+        const diff = sr.endPrice - sr.startPrice;
+        const pct = sr.startPrice > 0 ? (diff / sr.startPrice) * 100 : 0;
+        const barsSpan = Math.abs(sr.endIdx - sr.startIdx) + 1;
+        const isGain = diff >= 0;
+
+        ctx.save();
+        ctx.fillStyle = isGain ? 'rgba(223, 60, 60, 0.14)' : 'rgba(28, 194, 93, 0.14)';
+        ctx.strokeStyle = isGain ? C.up : C.down;
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(Math.min(rx1, rx2), Math.min(ry1, ry2), Math.abs(rx2 - rx1), Math.abs(ry2 - ry1));
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(Math.min(rx1, rx2), Math.min(ry1, ry2), Math.abs(rx2 - rx1), Math.abs(ry2 - ry1));
+        ctx.setLineDash([]);
+
+        const txt = `测距 ${diff >= 0 ? '+' : ''}${fmtPrice(diff)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%) · ${barsSpan}根`;
+        ctx.font = 'bold 11px Consolas, Microsoft YaHei, monospace';
+        const tw = ctx.measureText(txt).width + 14;
+        const txBox = Math.max(6, Math.min(plotW - tw - 6, (rx1 + rx2) / 2 - tw / 2));
+        const tyBox = Math.max(MAIN_PAD_TOP + 4, Math.min(ry1, ry2) - 24);
+        ctx.fillStyle = C.crossTagBg;
+        ctx.fillRect(txBox, tyBox, tw, 20);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, txBox + tw / 2, tyBox + 10);
+        ctx.restore();
+      }
+
+      if (this.rangeStats) {
+        const i1 = Math.max(0, Math.min(this.bars.length - 1, Math.min(this.rangeStats.startIdx, this.rangeStats.endIdx)));
+        const i2 = Math.max(0, Math.min(this.bars.length - 1, Math.max(this.rangeStats.startIdx, this.rangeStats.endIdx)));
+        const x1 = px(i1) - stepX * 0.45;
+        const x2 = px(i2) + stepX * 0.45;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(31, 112, 198, 0.16)';
+        ctx.fillRect(Math.max(0, x1), MAIN_PAD_TOP, Math.min(plotW, x2) - Math.max(0, x1), ch - MAIN_PAD_TOP - MAIN_PAD_BOT);
+        ctx.strokeStyle = '#3b8ce2';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x1, MAIN_PAD_TOP); ctx.lineTo(x1, ch - MAIN_PAD_BOT);
+        ctx.moveTo(x2, MAIN_PAD_TOP); ctx.lineTo(x2, ch - MAIN_PAD_BOT);
+        ctx.stroke();
+
+        // Compute range stats
+        let hi = -Infinity, lo = Infinity, sumVol = 0, sumAmt = 0, sumTurn = 0;
+        for (let k = i1; k <= i2; k++) {
+          const bk = this.bars[k];
+          if (bk.high > hi) hi = bk.high;
+          if (bk.low < lo) lo = bk.low;
+          sumVol += bk.vol;
+          sumAmt += bk.amount;
+          sumTurn += bk.turnover || 0;
+        }
+        const baseClose = i1 > 0 ? this.bars[i1 - 1].close : this.bars[i1].open;
+        const endClose = this.bars[i2].close;
+        const chgPct = baseClose > 0 ? ((endClose - baseClose) / baseClose) * 100 : 0;
+        const ampPct = baseClose > 0 ? ((hi - lo) / baseClose) * 100 : 0;
+        const avgP = sumVol > 0 ? sumAmt / sumVol : endClose;
+
+        const cardW = 166;
+        const cardH = 148;
+        const cardX = x2 + cardW + 14 < plotW ? x2 + 8 : Math.max(8, x1 - cardW - 8);
+        const cardY = MAIN_PAD_TOP + 10;
+        ctx.fillStyle = C.tooltipBg;
+        ctx.strokeStyle = '#3b8ce2';
+        ctx.lineWidth = 1;
+        ctx.fillRect(cardX, cardY, cardW, cardH);
+        ctx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
+
+        const chgCol = chgPct > 0 ? C.up : chgPct < 0 ? C.down : C.flat;
+        const rows = [
+          ['区间统计', `共 ${i2 - i1 + 1} 根`, '#3b8ce2'],
+          ['区间涨跌', `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%`, chgCol],
+          ['区间振幅', `${ampPct.toFixed(2)}%`, C.flat],
+          ['区间最高', fmtPrice(hi), C.up],
+          ['区间最低', fmtPrice(lo), C.down],
+          ['区间均价', fmtPrice(avgP), C.flat],
+          ['总成交量', fmtVol(sumVol), C.cyan],
+          ['总成交额', fmtAmt(sumAmt), C.cyan],
+          ['累计换手', `${sumTurn.toFixed(2)}%`, C.cyan]
+        ];
+        ctx.font = '10.5px Consolas, Microsoft YaHei, monospace';
+        ctx.textBaseline = 'middle';
+        rows.forEach(([k, v, vc], rIdx) => {
+          const ry = cardY + 13 + rIdx * 15;
+          ctx.fillStyle = rIdx === 0 ? '#3b8ce2' : C.axisText;
+          ctx.textAlign = 'left';
+          ctx.fillText(k, cardX + 8, ry);
+          ctx.fillStyle = vc;
+          ctx.textAlign = 'right';
+          ctx.fillText(v, cardX + cardW - 8, ry);
+        });
+        ctx.restore();
+      }
+
       ctx.restore(); // unclip
 
       // Right-axis tags for horizontal drawings, cost line, latest close, and crosshair
@@ -1082,8 +1276,8 @@ window.KlineChart = (function () {
         }
       }
 
-      // Crosshair
-      if (this.mouse.inside && this.mouse.barIdx >= start && this.mouse.barIdx < end) {
+      // Crosshair (respects clickToggleCrosshair visibility & tooltipMode)
+      if (this.crosshairVisible && this.mouse.inside && this.mouse.barIdx >= start && this.mouse.barIdx < end) {
         const cx = Math.floor(px(this.mouse.barIdx)) + 0.5;
         ctx.strokeStyle = C.crosshair;
         ctx.lineWidth = 0.9;
@@ -1127,7 +1321,7 @@ window.KlineChart = (function () {
         ctx.fillText(lbl, bx + tw / 2, ch - MAIN_PAD_BOT + 10);
 
         // Tonghuashun floating OHLC tooltip card (moves left if cursor is near right edge)
-        if (hb) {
+        if (hb && this.opts.tooltipMode !== 'hide') {
           const boxW = 132;
           const boxH = 132;
           const boxX = cx > plotW - boxW - 24 ? 10 : plotW - boxW - 10;
@@ -1206,7 +1400,7 @@ window.KlineChart = (function () {
 
       // Vertical crosshair sync
       const { start, end } = this.plot;
-      if (this.mouse.inside && this.mouse.barIdx >= start && this.mouse.barIdx < end) {
+      if (this.crosshairVisible && this.mouse.inside && this.mouse.barIdx >= start && this.mouse.barIdx < end) {
         const cx = Math.floor(this._barIdxToX(this.mouse.barIdx)) + 0.5;
         ctx.strokeStyle = C.crosshair;
         ctx.lineWidth = 0.9;
