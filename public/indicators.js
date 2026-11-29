@@ -131,7 +131,7 @@ window.Indicators = (function () {
     return { vr, ma6 };
   }
 
-  function computeAll(bars, limitPct) {
+  function computeAll(bars, limitPct, maPeriods) {
     const len = bars.length;
     const closes = bars.map(b => b.close);
     const vols = bars.map(b => b.vol);
@@ -140,6 +140,15 @@ window.Indicators = (function () {
     const ma10 = sma(closes, 10);
     const ma20 = sma(closes, 20);
     const ma60 = sma(closes, 60);
+    const customMa = { 5: ma5, 10: ma10, 20: ma20, 60: ma60 };
+    if (Array.isArray(maPeriods)) {
+      for (const rawP of maPeriods) {
+        const p = Math.floor(Number(rawP));
+        if (Number.isFinite(p) && p >= 1 && p <= 500 && !customMa[p]) {
+          customMa[p] = sma(closes, p);
+        }
+      }
+    }
     const boll = calcBOLL(closes, 20, 2);
 
     const volMa5 = sma(vols, 5);
@@ -211,6 +220,7 @@ window.Indicators = (function () {
 
     return {
       ma5, ma10, ma20, ma60,
+      customMa,
       boll,
       volMa5, volMa10,
       macd, kdj,
@@ -221,5 +231,5 @@ window.Indicators = (function () {
     };
   }
 
-  return { computeAll };
+  return { computeAll, sma };
 })();

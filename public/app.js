@@ -36,6 +36,40 @@
   const THEME_KEY = 'ths_zhixing_theme_v1';
   const CHART_PREFS_KEY = 'ths_chart_prefs_v1';
 
+  const DEFAULT_MA_LIST = [
+    { id: 'ma_1', period: 5, color: '#d8d8d8', enabled: true },
+    { id: 'ma_2', period: 10, color: '#d9a726', enabled: true },
+    { id: 'ma_3', period: 20, color: '#c458d6', enabled: true },
+    { id: 'ma_4', period: 60, color: '#24b562', enabled: false }
+  ];
+  const MA_COLOR_PALETTE = [
+    '#d8d8d8', '#d9a726', '#c458d6', '#24b562',
+    '#3ca8dc', '#ff6b6b', '#ff9f43', '#2ec4b6',
+    '#a29bfe', '#f368e0'
+  ];
+  const MA_SUGGEST_PERIODS = [5, 10, 20, 60, 120, 250, 30, 13, 3, 99, 144, 15];
+  const MAX_MA_COUNT = 10;
+
+  function cloneDefaultMaList() {
+    return DEFAULT_MA_LIST.map(m => ({ ...m }));
+  }
+
+  function sanitizeMaList(list) {
+    if (!Array.isArray(list)) return cloneDefaultMaList();
+    const out = [];
+    for (let i = 0; i < Math.min(list.length, MAX_MA_COUNT); i++) {
+      const raw = list[i];
+      if (!raw || typeof raw !== 'object') continue;
+      const p = Math.max(1, Math.min(500, Math.floor(Number(raw.period) || 5)));
+      const col = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color.trim())
+        ? raw.color.trim()
+        : MA_COLOR_PALETTE[i % MA_COLOR_PALETTE.length];
+      const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `ma_${i + 1}`;
+      out.push({ id, period: p, color: col, enabled: raw.enabled !== false });
+    }
+    return out;
+  }
+
   const DEFAULT_CHART_PREFS = {
     clickToggleCrosshair: true,
     tooltipMode: 'normal',
@@ -48,10 +82,18 @@
     limitUpColor: '#ffd000',
     limitDownColor: '#9b4dff',
     brokenUpColor: '#f272bc',
-    priedDownColor: '#a8b4f8'
+    priedDownColor: '#a8b4f8',
+    maList: cloneDefaultMaList()
   };
 
-  let chartPrefs = { ...DEFAULT_CHART_PREFS };
+  function normalizeChartPrefs(raw) {
+    const merged = { ...DEFAULT_CHART_PREFS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    merged.maList = sanitizeMaList(raw && typeof raw === 'object' ? raw.maList : undefined);
+    return merged;
+  }
+
+  let chartPrefs = normalizeChartPrefs(null);
+  let maIdSeq = 100;
 
   const $ = id => document.getElementById(id);
 
@@ -65,6 +107,7 @@
     fq: 'qfq',
     mode: 'random',
     difficulty: 'full',
+    nakedMaOverride: null, // map { [maId]: boolean } used only during 'off' (纯裸K线) rounds
     limitPct: 10,
     startIdx: 0,
     step: 0,
@@ -201,23 +244,27 @@
     return mapped;
   }
 
+  function getActiveMaList() {
+    const list = Array.isArray(chartPrefs.maList) ? chartPrefs.maList : cloneDefaultMaList();
+    return list.map(m => ({
+      ...m,
+      enabled: state.nakedMaOverride ? !!state.nakedMaOverride[m.id] : !!m.enabled
+    }));
+  }
+
   // ---------- Top Strip (Period + MA Legend only; full OHLCV lives in top-right card!) ----------
   function updateChartInfo(barIdx, bar, ind) {
     if (!bar) return;
     const pName = PERIOD_LABELS[state.period] || '日K';
     const isLight = document.documentElement.getAttribute('data-theme') === 'light';
     const maParts = [];
-    if ($('ma5-check').checked && ind?.ma5?.[barIdx]) {
-      maParts.push(`<span style="color:${isLight ? '#222222' : '#d8d8d8'}">MA5:${window.KlineChart.fmtPrice(ind.ma5[barIdx])}</span>`);
-    }
-    if ($('ma10-check').checked && ind?.ma10?.[barIdx]) {
-      maParts.push(`<span style="color:${isLight ? '#b88212' : '#d9a726'}">MA10:${window.KlineChart.fmtPrice(ind.ma10[barIdx])}</span>`);
-    }
-    if ($('ma20-check').checked && ind?.ma20?.[barIdx]) {
-      maParts.push(`<span style="color:${isLight ? '#b53bc9' : '#c458d6'}">MA20:${window.KlineChart.fmtPrice(ind.ma20[barIdx])}</span>`);
-    }
-    if ($('ma60-check').checked && ind?.ma60?.[barIdx]) {
-      maParts.push(`<span style="color:${isLight ? '#13a14b' : '#24b562'}">MA60:${window.KlineChart.fmtPrice(ind.ma60[barIdx])}</span>`);
+    for (const item of getActiveMaList()) {
+      if (!item.enabled) continue;
+      const val = ind?.customMa?.[item.period]?.[barIdx];
+      if (val != null && Number.isFinite(val)) {
+        const col = window.KlineChart.resolveMaColor(item.color, isLight);
+        maParts.push(`<span style="color:${col}">MA${item.period}:${window.KlineChart.fmtPrice(val)}</span>`);
+      }
     }
 
     const maHtml = maParts.length ? `<span>均线</span>${maParts.join('')}` : '';
@@ -467,28 +514,22 @@
       state.trades = [];
       state.startRefPrice = data.bars[data.bars.length - 1]?.close || 1;
 
-      // Apply difficulty preset to standard indicator checkboxes
+      // Apply difficulty preset while preserving user's custom MA settings
       if (difficulty === 'full') {
-        $('ma5-check').checked = true;
-        $('ma10-check').checked = true;
-        $('ma20-check').checked = true;
+        state.nakedMaOverride = null;
         $('gap-check').checked = true;
         $('limit-check').checked = true;
       } else if (difficulty === 'basic') {
-        $('ma5-check').checked = true;
-        $('ma10-check').checked = true;
-        $('ma20-check').checked = true;
+        state.nakedMaOverride = null;
         $('gap-check').checked = false;
         $('limit-check').checked = false;
       } else {
-        $('ma5-check').checked = false;
-        $('ma10-check').checked = false;
-        $('ma20-check').checked = false;
-        $('ma60-check').checked = false;
+        state.nakedMaOverride = {};
         $('boll-check').checked = false;
         $('gap-check').checked = false;
         $('limit-check').checked = false;
       }
+      renderMainMaChecks();
       syncChartOptions();
 
       // Special mode: sellwave (主升浪全程 — starts fully invested, respecting selected leverage!)
@@ -1101,6 +1142,8 @@
     state.active = false;
     state.settled = false;
     state.levelId = null;
+    state.nakedMaOverride = null;
+    renderMainMaChecks();
     state.dailyBars = [];
     state.currentBars = [];
     state.revealedDates = null;
@@ -1214,9 +1257,9 @@
   function loadChartPrefs() {
     try {
       const raw = localStorage.getItem(CHART_PREFS_KEY);
-      if (raw) chartPrefs = { ...DEFAULT_CHART_PREFS, ...JSON.parse(raw) };
+      chartPrefs = normalizeChartPrefs(raw ? JSON.parse(raw) : null);
     } catch {
-      chartPrefs = { ...DEFAULT_CHART_PREFS };
+      chartPrefs = normalizeChartPrefs(null);
     }
   }
 
@@ -1233,6 +1276,210 @@
     }).catch(() => {});
   }
 
+  function renderMainMaChecks() {
+    const wrap = $('ma-checks-wrap');
+    if (!wrap) return;
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const activeList = getActiveMaList();
+    wrap.innerHTML = '';
+    activeList.forEach(item => {
+      const label = document.createElement('label');
+      label.className = 'ind-check';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!item.enabled;
+      cb.dataset.maId = item.id;
+      cb.addEventListener('change', () => {
+        if (state.nakedMaOverride) {
+          state.nakedMaOverride[item.id] = cb.checked;
+        } else {
+          const target = chartPrefs.maList.find(m => m.id === item.id);
+          if (target) {
+            target.enabled = cb.checked;
+            saveChartPrefs();
+          }
+        }
+        syncChartOptions();
+      });
+
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      dot.style.background = window.KlineChart.resolveMaColor(item.color, isLight);
+
+      label.appendChild(cb);
+      label.appendChild(dot);
+      label.appendChild(document.createTextNode(`MA${item.period}`));
+      wrap.appendChild(label);
+    });
+  }
+
+  function renderSettingsMaList(focusId = null) {
+    const container = $('stg-ma-list');
+    const addBtn = $('btn-stg-ma-add');
+    if (!container) return;
+    const list = chartPrefs.maList || [];
+    if (addBtn) addBtn.disabled = list.length >= MAX_MA_COUNT;
+
+    container.innerHTML = '';
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'stg-ma-empty';
+      empty.textContent = '暂无均线，点击右上角「＋ 新增均线」或选择上方预设';
+      container.appendChild(empty);
+      return;
+    }
+
+    list.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'stg-ma-item';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!item.enabled;
+      cb.title = '显示 / 隐藏此均线';
+      cb.addEventListener('change', () => {
+        item.enabled = cb.checked;
+        if (state.nakedMaOverride) state.nakedMaOverride[item.id] = cb.checked;
+        saveChartPrefs();
+        renderMainMaChecks();
+        syncChartOptions();
+      });
+
+      const prefix = document.createElement('span');
+      prefix.className = 'stg-ma-prefix';
+      prefix.textContent = 'MA';
+
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.className = 'stg-ma-num';
+      num.min = '1';
+      num.max = '500';
+      num.step = '1';
+      num.value = String(item.period);
+      num.title = '输入均线日数（1～500）';
+      num.addEventListener('input', () => {
+        const v = Math.floor(Number(num.value));
+        if (Number.isFinite(v) && v >= 1 && v <= 500) {
+          item.period = v;
+          saveChartPrefs();
+          renderMainMaChecks();
+          syncChartOptions();
+        }
+      });
+      num.addEventListener('change', () => {
+        const v = Math.max(1, Math.min(500, Math.floor(Number(num.value) || item.period || 5)));
+        item.period = v;
+        num.value = String(v);
+        saveChartPrefs();
+        renderMainMaChecks();
+        syncChartOptions();
+      });
+
+      const unit = document.createElement('span');
+      unit.className = 'stg-ma-unit';
+      unit.textContent = '日';
+
+      const col = document.createElement('input');
+      col.type = 'color';
+      col.className = 'stg-col-pick';
+      col.value = item.color;
+      col.title = '设置均线颜色';
+      col.addEventListener('input', () => {
+        item.color = col.value;
+        saveChartPrefs();
+        renderMainMaChecks();
+        syncChartOptions();
+      });
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'stg-ma-del';
+      del.textContent = '✕';
+      del.title = '删除此均线';
+      del.addEventListener('click', () => {
+        chartPrefs.maList.splice(idx, 1);
+        if (state.nakedMaOverride) delete state.nakedMaOverride[item.id];
+        saveChartPrefs();
+        renderSettingsMaList();
+        renderMainMaChecks();
+        syncChartOptions();
+      });
+
+      row.appendChild(cb);
+      row.appendChild(prefix);
+      row.appendChild(num);
+      row.appendChild(unit);
+      row.appendChild(col);
+      row.appendChild(del);
+      container.appendChild(row);
+
+      if (focusId && item.id === focusId) {
+        setTimeout(() => {
+          num.focus();
+          num.select();
+        }, 0);
+      }
+    });
+  }
+
+  function addCustomMa() {
+    if (!Array.isArray(chartPrefs.maList)) chartPrefs.maList = cloneDefaultMaList();
+    if (chartPrefs.maList.length >= MAX_MA_COUNT) {
+      showToast(`最多支持同时配置 ${MAX_MA_COUNT} 条均线`, 'info', 1800);
+      return;
+    }
+    const usedPeriods = new Set(chartPrefs.maList.map(m => m.period));
+    let nextPeriod = MA_SUGGEST_PERIODS.find(p => !usedPeriods.has(p));
+    if (!nextPeriod) {
+      const maxP = chartPrefs.maList.reduce((acc, m) => Math.max(acc, m.period), 0);
+      nextPeriod = Math.min(500, maxP + 10);
+    }
+    const usedColors = new Set(chartPrefs.maList.map(m => String(m.color || '').toLowerCase()));
+    const nextColor = MA_COLOR_PALETTE.find(c => !usedColors.has(c.toLowerCase()))
+      || MA_COLOR_PALETTE[chartPrefs.maList.length % MA_COLOR_PALETTE.length];
+    const id = `ma_${Date.now()}_${++maIdSeq}`;
+    chartPrefs.maList.push({ id, period: nextPeriod, color: nextColor, enabled: true });
+    if (state.nakedMaOverride) state.nakedMaOverride[id] = true;
+    saveChartPrefs();
+    renderSettingsMaList(id);
+    renderMainMaChecks();
+    syncChartOptions();
+  }
+
+  function applyMaPreset(key) {
+    let nextList;
+    if (key === 'classic6') {
+      nextList = [
+        { id: 'ma_1', period: 5, color: '#d8d8d8', enabled: true },
+        { id: 'ma_2', period: 10, color: '#d9a726', enabled: true },
+        { id: 'ma_3', period: 20, color: '#c458d6', enabled: true },
+        { id: 'ma_4', period: 60, color: '#24b562', enabled: true },
+        { id: 'ma_5', period: 120, color: '#3ca8dc', enabled: true },
+        { id: 'ma_6', period: 250, color: '#ff6b6b', enabled: true }
+      ];
+    } else if (key === 'fib') {
+      nextList = [
+        { id: 'ma_1', period: 5, color: '#d8d8d8', enabled: true },
+        { id: 'ma_2', period: 13, color: '#d9a726', enabled: true },
+        { id: 'ma_3', period: 21, color: '#c458d6', enabled: true },
+        { id: 'ma_4', period: 55, color: '#24b562', enabled: true },
+        { id: 'ma_5', period: 144, color: '#3ca8dc', enabled: true }
+      ];
+    } else {
+      nextList = cloneDefaultMaList();
+    }
+    chartPrefs.maList = nextList;
+    if (state.nakedMaOverride) {
+      state.nakedMaOverride = {};
+      nextList.forEach(m => { state.nakedMaOverride[m.id] = !!m.enabled; });
+    }
+    saveChartPrefs();
+    renderSettingsMaList();
+    renderMainMaChecks();
+    syncChartOptions();
+  }
+
   function syncSettingsModalInputs() {
     $('stg-click-cross').checked = !!chartPrefs.clickToggleCrosshair;
     $('stg-tooltip-mode').value = chartPrefs.tooltipMode || 'normal';
@@ -1246,6 +1493,7 @@
     $('stg-limit-down-col').value = chartPrefs.limitDownColor;
     $('stg-broken-up-col').value = chartPrefs.brokenUpColor;
     $('stg-pried-down-col').value = chartPrefs.priedDownColor;
+    renderSettingsMaList();
     updateSettingsPreview();
   }
 
@@ -1260,6 +1508,7 @@
 
   function applySettingsFromModal() {
     chartPrefs = {
+      ...chartPrefs,
       clickToggleCrosshair: $('stg-click-cross').checked,
       tooltipMode: $('stg-tooltip-mode').value,
       upColor: $('stg-up-color').value,
@@ -1271,24 +1520,23 @@
       limitUpColor: $('stg-limit-up-col').value,
       limitDownColor: $('stg-limit-down-col').value,
       brokenUpColor: $('stg-broken-up-col').value,
-      priedDownColor: $('stg-pried-down-col').value
+      priedDownColor: $('stg-pried-down-col').value,
+      maList: sanitizeMaList(chartPrefs.maList)
     };
     saveChartPrefs();
+    renderMainMaChecks();
     syncChartOptions();
   }
 
   function syncChartOptions() {
     if (!chart) return;
     chart.setOptions({
-      ma5: $('ma5-check').checked,
-      ma10: $('ma10-check').checked,
-      ma20: $('ma20-check').checked,
-      ma60: $('ma60-check').checked,
       boll: $('boll-check').checked,
       gap: $('gap-check').checked,
       limit: $('limit-check').checked,
       difficulty: state.difficulty,
-      ...chartPrefs
+      ...chartPrefs,
+      maList: getActiveMaList()
     });
   }
 
@@ -1404,6 +1652,7 @@
         body: JSON.stringify({ theme })
       }).catch(() => {});
     }
+    renderMainMaChecks();
     if (chart) {
       chart.render();
       if (state.currentBars.length) {
@@ -1490,11 +1739,17 @@
       if (e.target === $('settings-modal')) closeSettings();
     });
     $('btn-settings-reset').addEventListener('click', () => {
-      chartPrefs = { ...DEFAULT_CHART_PREFS };
+      chartPrefs = normalizeChartPrefs(null);
+      if (state.nakedMaOverride) state.nakedMaOverride = null;
       saveChartPrefs();
       syncSettingsModalInputs();
+      renderMainMaChecks();
       syncChartOptions();
-      showToast('已恢复默认图表与日K变色设置', 'info', 1600);
+      showToast('已恢复默认图表、均线与日K变色设置', 'info', 1600);
+    });
+    $('btn-stg-ma-add').addEventListener('click', addCustomMa);
+    document.querySelectorAll('[data-ma-preset]').forEach(btn => {
+      btn.addEventListener('click', () => applyMaPreset(btn.dataset.maPreset));
     });
     ['stg-click-cross', 'stg-tooltip-mode', 'stg-up-color', 'stg-down-color', 'stg-limit-up', 'stg-limit-down', 'stg-broken-up', 'stg-pried-down', 'stg-limit-up-col', 'stg-limit-down-col', 'stg-broken-up-col', 'stg-pried-down-col']
       .forEach(id => $(id).addEventListener('input', () => {
@@ -1611,8 +1866,8 @@
       }
     });
 
-    // Main overlay checkboxes (no colorblind mode)
-    ['ma5-check', 'ma10-check', 'ma20-check', 'ma60-check', 'boll-check', 'gap-check', 'limit-check']
+    // Main overlay checkboxes (MA checkboxes are dynamically bound in renderMainMaChecks)
+    ['boll-check', 'gap-check', 'limit-check']
       .forEach(id => $(id).addEventListener('change', syncChartOptions));
 
     // Dual subchart buttons
@@ -1680,6 +1935,13 @@
 
     // Keyboard shortcuts
     window.addEventListener('keydown', e => {
+      const settingsOpen = !$('settings-modal').classList.contains('hidden');
+      if (settingsOpen) {
+        if (e.key === 'Escape') {
+          $('settings-modal').classList.add('hidden');
+        }
+        return;
+      }
       const tag = (e.target?.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
 
@@ -1767,7 +2029,8 @@
           }).catch(() => {});
         }
         if (prof.chartPrefs) {
-          chartPrefs = { ...DEFAULT_CHART_PREFS, ...prof.chartPrefs };
+          chartPrefs = normalizeChartPrefs(prof.chartPrefs);
+          renderMainMaChecks();
           syncChartOptions();
         }
         if (prof.theme) {
@@ -1797,6 +2060,9 @@
       state.fq = data.fq;
       state.mode = data.mode;
       state.difficulty = data.difficulty;
+      state.nakedMaOverride = state.difficulty === 'off' ? {} : null;
+      renderMainMaChecks();
+      syncChartOptions();
       state.leverage = data.leverage || 1;
       state.limitPct = data.limitPct;
       state.startIdx = data.startIdx;
@@ -1878,6 +2144,7 @@
     chart = new window.KlineChart.ChartEngine($('main-chart'), $('sub-chart'), updateChartInfo);
     const savedTheme = localStorage.getItem(THEME_KEY) || 'dark';
     applyTheme(savedTheme, false);
+    renderMainMaChecks();
     syncChartOptions();
     bindEvents();
     renderStatsUI();

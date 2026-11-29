@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>天才证明器 · 同花顺操盘终端</title>
-  <link rel="stylesheet" href="/styles.css?v=9" />
+  <link rel="stylesheet" href="/styles.css?v=10" />
 </head>
 <body>
   <!-- 同花顺风格顶部行情终端栏（无反馈功能） -->
@@ -61,7 +61,7 @@
           <button type="button" id="btn-draw-magnet" class="tool-btn active" title="开启/关闭K线高低开收自动吸附">吸附</button>
           <button type="button" id="btn-draw-clear" class="tool-btn" title="清除全部画线">清线</button>
           <span class="toolbar-sep"></span>
-          <button type="button" id="btn-chart-settings" class="tool-btn" title="图表操作、K线样式与日K变色设置">设置</button>
+          <button type="button" id="btn-chart-settings" class="tool-btn" title="图表操作、均线日数、K线样式与日K变色设置">设置</button>
           <button type="button" id="btn-fullscreen" class="tool-btn" title="全屏切换 (F)">全屏</button>
         </div>
       </div>
@@ -69,10 +69,7 @@
       <!-- 主图叠加指标 & 双副图切换条 -->
       <div class="indicator-bar" id="indicator-bar">
         <div class="ind-group" id="grp-main">
-          <label class="ind-check"><input type="checkbox" id="ma5-check" checked /><span class="dot dot-ma5"></span>MA5</label>
-          <label class="ind-check"><input type="checkbox" id="ma10-check" checked /><span class="dot dot-ma10"></span>MA10</label>
-          <label class="ind-check"><input type="checkbox" id="ma20-check" checked /><span class="dot dot-ma20"></span>MA20</label>
-          <label class="ind-check"><input type="checkbox" id="ma60-check" /><span class="dot dot-ma60"></span>MA60</label>
+          <span id="ma-checks-wrap" class="ma-checks-wrap"></span>
           <label class="ind-check"><input type="checkbox" id="boll-check" />BOLL</label>
           <label class="ind-check"><input type="checkbox" id="gap-check" checked />缺口</label>
           <label class="ind-check"><input type="checkbox" id="limit-check" checked />涨跌停</label>
@@ -481,6 +478,22 @@
         <div class="stg-divider"></div>
 
         <div class="stg-section">
+          <div class="stg-ma-header">
+            <span class="stg-label">均线日数：</span>
+            <div class="stg-ma-actions">
+              <button type="button" class="stg-preset-btn" data-ma-preset="default" title="默认 5/10/20/60">默认</button>
+              <button type="button" class="stg-preset-btn" data-ma-preset="classic6" title="经典 6 线：5/10/20/60/120/250">经典6线</button>
+              <button type="button" class="stg-preset-btn" data-ma-preset="fib" title="斐波那契：5/13/21/55/144">斐波那契</button>
+              <button type="button" id="btn-stg-ma-add" class="stg-ma-add-btn" title="新增自定义日数均线">＋ 新增均线</button>
+            </div>
+          </div>
+          <div id="stg-ma-list" class="stg-ma-list"></div>
+          <div class="stg-hint">支持自由修改或新增 1～500 日 MA 均线，修改后实时同步至主图与顶部指标栏</div>
+        </div>
+
+        <div class="stg-divider"></div>
+
+        <div class="stg-section">
           <div class="stg-kline-wrap">
             <div class="stg-kline-cols">
               <div class="stg-row">
@@ -535,8 +548,8 @@
     <button type="button" id="m-btn-sell" class="m-btn m-sell" disabled>卖出</button>
   </div>
 
-  <script src="/indicators.js?v=9"></script>
-  <script src="/chart.js?v=9"></script>
-  <script src="/app.js?v=9"></script>
+  <script src="/indicators.js?v=10"></script>
+  <script src="/chart.js?v=10"></script>
+  <script src="/app.js?v=10"></script>
 </body>
 </html>

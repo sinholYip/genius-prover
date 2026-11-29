@@ -42,6 +42,19 @@ window.KlineChart = (function () {
     };
   }
 
+  function resolveMaColor(color, isLight) {
+    const hex = String(color || '#d8d8d8').trim();
+    if (!isLight) return hex;
+    const m = /^#([0-9a-f]{6})$/i.exec(hex);
+    if (!m) return hex;
+    const r = parseInt(m[1].slice(0, 2), 16);
+    const g = parseInt(m[1].slice(2, 4), 16);
+    const b = parseInt(m[1].slice(4, 6), 16);
+    const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    if (luma > 0.78) return '#222222';
+    return hex;
+  }
+
   function fmtPrice(v) {
     if (v === null || v === undefined || !Number.isFinite(v)) return '--';
     if (v >= 100) return v.toFixed(2);
@@ -87,6 +100,12 @@ window.KlineChart = (function () {
       // Display toggles & Tonghuashun chart preferences
       this.opts = {
         ma5: true, ma10: true, ma20: true, ma60: false,
+        maList: [
+          { id: 'ma_1', period: 5, color: '#d8d8d8', enabled: true },
+          { id: 'ma_2', period: 10, color: '#d9a726', enabled: true },
+          { id: 'ma_3', period: 20, color: '#c458d6', enabled: true },
+          { id: 'ma_4', period: 60, color: '#24b562', enabled: false }
+        ],
         boll: false, gap: true, limit: true,
         difficulty: 'full',
         sub1: 'VOL', sub2: 'MACD',
@@ -133,6 +152,21 @@ window.KlineChart = (function () {
       this.resize();
     }
 
+    _ensureCustomMa() {
+      if (!this.ind || !this.bars.length) return;
+      if (!this.ind.customMa) this.ind.customMa = {};
+      const list = Array.isArray(this.opts.maList) ? this.opts.maList : [];
+      let closes = null;
+      for (const item of list) {
+        const p = Math.floor(Number(item?.period));
+        if (!Number.isFinite(p) || p < 1 || p > 500) continue;
+        if (!this.ind.customMa[p]) {
+          if (!closes) closes = this.bars.map(b => b.close);
+          this.ind.customMa[p] = window.Indicators.sma(closes, p);
+        }
+      }
+    }
+
     setData(bars, limitPct, period, trades = [], costPrice = null, revealedDates = null) {
       const prevLen = this.bars.length;
       const periodChanged = this.period !== period;
@@ -141,7 +175,8 @@ window.KlineChart = (function () {
       this.trades = trades || [];
       this.costPrice = costPrice;
       this.revealedDates = revealedDates;
-      this.ind = this.bars.length ? window.Indicators.computeAll(this.bars, limitPct) : null;
+      const periods = Array.isArray(this.opts.maList) ? this.opts.maList.map(m => m.period) : [];
+      this.ind = this.bars.length ? window.Indicators.computeAll(this.bars, limitPct, periods) : null;
 
       if (periodChanged || prevLen === 0) {
         this.rightOffset = 0;
@@ -157,6 +192,7 @@ window.KlineChart = (function () {
 
     setOptions(patch) {
       Object.assign(this.opts, patch);
+      this._ensureCustomMa();
       this.render();
       const idx = this.mouse.inside && this.mouse.barIdx >= 0 ? this.mouse.barIdx : this.bars.length - 1;
       this._emitHover(idx);
@@ -1095,11 +1131,23 @@ window.KlineChart = (function () {
         }
       }
 
-      // 4. Moving Averages
-      if (this.opts.ma5) this._drawLine(ctx, this.ind.ma5, start, end, px, py, C.ma5, 1.1);
-      if (this.opts.ma10) this._drawLine(ctx, this.ind.ma10, start, end, px, py, C.ma10, 1.1);
-      if (this.opts.ma20) this._drawLine(ctx, this.ind.ma20, start, end, px, py, C.ma20, 1.1);
-      if (this.opts.ma60) this._drawLine(ctx, this.ind.ma60, start, end, px, py, C.ma60, 1.1);
+      // 4. Moving Averages (dynamic customizable MA periods)
+      if (Array.isArray(this.opts.maList)) {
+        this._ensureCustomMa();
+        for (const item of this.opts.maList) {
+          if (!item || !item.enabled) continue;
+          const p = Math.floor(Number(item.period));
+          const series = this.ind.customMa && this.ind.customMa[p];
+          if (series) {
+            this._drawLine(ctx, series, start, end, px, py, resolveMaColor(item.color, C.isLight), 1.1);
+          }
+        }
+      } else {
+        if (this.opts.ma5) this._drawLine(ctx, this.ind.ma5, start, end, px, py, C.ma5, 1.1);
+        if (this.opts.ma10) this._drawLine(ctx, this.ind.ma10, start, end, px, py, C.ma10, 1.1);
+        if (this.opts.ma20) this._drawLine(ctx, this.ind.ma20, start, end, px, py, C.ma20, 1.1);
+        if (this.opts.ma60) this._drawLine(ctx, this.ind.ma60, start, end, px, py, C.ma60, 1.1);
+      }
 
       // 5. User Trades (B / S markers on chart)
       for (const tr of this.trades) {
@@ -2102,6 +2150,7 @@ window.KlineChart = (function () {
     ChartEngine,
     renderReviewChart,
     renderStatsCurve,
+    resolveMaColor,
     fmtPrice,
     fmtVol,
     fmtAmt

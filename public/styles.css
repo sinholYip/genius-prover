@@ -1397,7 +1397,7 @@ html, body {
 }
 
 .settings-dialog {
-  width: 440px;
+  width: 480px;
   max-width: 94vw;
   background: #1a1a1a;
   border: 1px solid #3c3c3c;
@@ -1440,6 +1440,8 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-height: 74vh;
+  overflow-y: auto;
 }
 
 .stg-section {
@@ -1494,6 +1496,144 @@ html, body {
   font-size: 11px;
   color: var(--text-muted);
   padding-top: 2px;
+}
+
+.ma-checks-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stg-ma-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stg-ma-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.stg-preset-btn,
+.stg-ma-add-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 2px;
+  font-size: 11px;
+  cursor: pointer;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-btn);
+  color: var(--text-main);
+}
+
+.stg-preset-btn:hover {
+  background: var(--bg-btn-hover);
+}
+
+.stg-ma-add-btn {
+  border-color: var(--ths-blue);
+  background: rgba(59, 140, 226, 0.16);
+  color: var(--ths-blue);
+  font-weight: 600;
+}
+
+.stg-ma-add-btn:hover {
+  background: var(--ths-blue-tag);
+  color: #ffffff;
+}
+
+.stg-ma-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stg-ma-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+}
+
+.stg-ma-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  background: var(--bg-panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-size: 12px;
+}
+
+.stg-ma-item input[type="checkbox"] {
+  accent-color: var(--ths-blue);
+  width: 13px;
+  height: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.stg-ma-prefix {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.stg-ma-num {
+  width: 56px;
+  height: 22px;
+  padding: 0 5px;
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  font-size: 12px;
+  font-family: "Consolas", monospace;
+  text-align: center;
+}
+
+.stg-ma-num:focus {
+  outline: none;
+  border-color: var(--ths-blue);
+}
+
+.stg-ma-unit {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.stg-ma-del {
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 2px;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.stg-ma-del:hover {
+  background: rgba(223, 60, 60, 0.16);
+  color: var(--ths-red);
+}
+
+.stg-ma-empty {
+  grid-column: 1 / -1;
+  padding: 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  border: 1px dashed var(--border-strong);
+  border-radius: 2px;
 }
 
 .stg-kline-wrap {
