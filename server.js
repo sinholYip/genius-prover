@@ -541,6 +541,6 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`天才证明器 · 同花顺操盘终端已启动: http://127.0.0.1:${PORT}`);
   expandPoolFromEastmoney()
-    .then(() => prewarmLatestAShareLibrary(36))
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => prewarmLatestAShareLibrary(40).catch(() => {}));
 });

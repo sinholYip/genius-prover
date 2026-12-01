@@ -30,13 +30,68 @@ function ensureCacheDir() {
 }
 
 const CACHE_VERSION = 2;
+const SYNC_META_FILE = path.join(CACHE_DIR, '_sync_meta.json');
+const DISK_CACHED_KEYS = new Set();
 let latestSyncedDate = '';
+let consecutiveNetFails = 0;
+let onlineCooldownUntil = 0;
+let autoSyncRunning = false;
+
+function todayDateStr() {
+  const now = new Date(Date.now() + 8 * 3600 * 1000);
+  return now.toISOString().slice(0, 10);
+}
+
+function updateLatestDate(d) {
+  if (typeof d === 'string' && d.length >= 10 && (!latestSyncedDate || d > latestSyncedDate)) {
+    latestSyncedDate = d;
+  }
+}
+
+function canTryOnline() {
+  return Date.now() >= onlineCooldownUntil;
+}
+
+function writeJsonAtomic(filePath, obj) {
+  ensureCacheDir();
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(obj), 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+  }
+}
+
+function loadSyncMeta() {
+  try {
+    const raw = fs.readFileSync(SYNC_META_FILE, 'utf8');
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
+(function initCacheMeta() {
+  ensureCacheDir();
+  try {
+    const files = fs.readdirSync(CACHE_DIR);
+    for (const f of files) {
+      if (!f.endsWith('.json') || f.startsWith('_')) continue;
+      DISK_CACHED_KEYS.add(f.slice(0, -5));
+    }
+  } catch {
+    // ignore
+  }
+  const meta = loadSyncMeta();
+  if (meta.latestDate) updateLatestDate(meta.latestDate);
+})();
 
 function getCacheStats() {
   ensureCacheDir();
   let cachedCount = 0;
   try {
-    cachedCount = fs.readdirSync(CACHE_DIR).filter(f => f.endsWith('.json')).length;
+    cachedCount = fs.readdirSync(CACHE_DIR).filter(f => f.endsWith('.json') && !f.startsWith('_')).length;
   } catch {
     // ignore
   }
@@ -84,7 +139,7 @@ async function fetchFromEastmoney(stock, fq) {
   const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${stock.secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=${fqt}&end=20500101&lmt=1500`;
   const resp = await fetch(url, {
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-    signal: AbortSignal.timeout(6000)
+    signal: AbortSignal.timeout(4000)
   });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const json = await resp.json();
@@ -108,7 +163,7 @@ async function fetchFromTencent(stock, fq) {
   const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},day,,,1200,${fqParam}`;
   const resp = await fetch(url, {
     headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal: AbortSignal.timeout(6000)
+    signal: AbortSignal.timeout(4000)
   });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const json = await resp.json();
@@ -144,51 +199,73 @@ async function fetchFromTencent(stock, fq) {
   return { version: CACHE_VERSION, name: stock.name, latestDate: bars[bars.length - 1]?.date || '', bars };
 }
 
-async function getDailyHistory(stock, fq) {
+function readDiskCache(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed && parsed.version === CACHE_VERSION && Array.isArray(parsed.bars) && parsed.bars.length >= 180) {
+      if (parsed.latestDate) updateLatestDate(parsed.latestDate);
+      return parsed;
+    }
+  } catch {
+    // cache miss or invalid
+  }
+  return null;
+}
+
+async function getDailyHistory(stock, fq, options = {}) {
+  const { allowOnlineRefresh = true, forceRefresh = false } = options;
   const cacheKey = `${stock.secid}_${fq}`;
+  const safeKey = cacheKey.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const today = todayDateStr();
+
   const mem = MEM_CACHE.get(cacheKey);
-  if (mem && Date.now() - mem.ts < MEM_CACHE_TTL_MS) {
+  if (
+    mem &&
+    !forceRefresh &&
+    Date.now() - mem.ts < MEM_CACHE_TTL_MS &&
+    (mem.data.fetchedDate === today || !allowOnlineRefresh || !canTryOnline())
+  ) {
     return mem.data;
   }
 
   ensureCacheDir();
-  const filePath = path.join(CACHE_DIR, `${cacheKey.replace(/[^a-zA-Z0-9._-]/g, '_')}.json`);
-  try {
-    const stat = fs.statSync(filePath);
-    if (Date.now() - stat.mtimeMs < 1000 * 60 * 60 * 12) {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (parsed && parsed.version === CACHE_VERSION && Array.isArray(parsed.bars) && parsed.bars.length >= 180) {
-        if (parsed.latestDate && (!latestSyncedDate || parsed.latestDate > latestSyncedDate)) {
-          latestSyncedDate = parsed.latestDate;
-        }
-        MEM_CACHE.set(cacheKey, { ts: Date.now(), data: parsed });
-        return parsed;
+  const filePath = path.join(CACHE_DIR, `${safeKey}.json`);
+  const local = readDiskCache(filePath);
+
+  // Default: when connected to network, prioritize online refresh once per trading day and persist to disk
+  if (allowOnlineRefresh && canTryOnline() && (forceRefresh || !local || local.fetchedDate !== today)) {
+    let online = null;
+    try {
+      online = await fetchFromEastmoney(stock, fq);
+    } catch {
+      try {
+        online = await fetchFromTencent(stock, fq);
+      } catch {
+        online = null;
       }
     }
-  } catch {
-    // cache miss
-  }
 
-  let data = null;
-  try {
-    data = await fetchFromEastmoney(stock, fq);
-  } catch {
-    try {
-      data = await fetchFromTencent(stock, fq);
-    } catch {
-      data = null;
+    if (online && online.bars.length >= 180) {
+      online.fetchedDate = today;
+      consecutiveNetFails = 0;
+      updateLatestDate(online.latestDate);
+      MEM_CACHE.set(cacheKey, { ts: Date.now(), data: online });
+      DISK_CACHED_KEYS.add(safeKey);
+      writeJsonAtomic(filePath, online);
+      return online;
+    }
+
+    consecutiveNetFails++;
+    if (consecutiveNetFails >= 2) {
+      onlineCooldownUntil = Date.now() + 60 * 1000;
     }
   }
 
-  if (data && data.bars.length >= 180) {
-    MEM_CACHE.set(cacheKey, { ts: Date.now(), data });
-    try {
-      fs.writeFileSync(filePath, JSON.stringify(data));
-    } catch {
-      // ignore disk write issues
-    }
+  if (local) {
+    MEM_CACHE.set(cacheKey, { ts: Date.now(), data: local });
+    return local;
   }
-  return data;
+  return mem ? mem.data : null;
 }
 
 // ---------- Technical helpers for mode matching ----------
@@ -404,21 +481,56 @@ function classifyMarketShape(slice) {
 async function createLevelData({ market = 'a', duration = '6m', fq = 'qfq', mode = 'random' }) {
   const durationBars = DURATION_BARS[duration] || 120;
   const minNeeded = PRE_CONTEXT_BARS + durationBars + 25;
-  const candidates = [...getMarketPool(market)];
+  const pool = [...getMarketPool(market)];
 
-  // Shuffle candidates
-  for (let i = candidates.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  const cachedCands = [];
+  const otherCands = [];
+  for (const s of pool) {
+    const safeKey = `${s.secid}_${fq}`.replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (DISK_CACHED_KEYS.has(safeKey)) cachedCands.push(s);
+    else otherCands.push(s);
+  }
+
+  const shuffle = (arr) => {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+  };
+  shuffle(cachedCands);
+  shuffle(otherCands);
+
+  // Offline: prioritize local cached stocks first; Online: prioritize cached + mix in fresh pool stocks
+  let candidates;
+  if (!canTryOnline()) {
+    candidates = [...cachedCands, ...otherCands];
+  } else {
+    candidates = [];
+    let ci = 0;
+    let oi = 0;
+    while (ci < cachedCands.length || oi < otherCands.length) {
+      if (ci < cachedCands.length) candidates.push(cachedCands[ci++]);
+      if (ci < cachedCands.length) candidates.push(cachedCands[ci++]);
+      if (oi < otherCands.length) candidates.push(otherCands[oi++]);
+    }
   }
 
   let bestMatch = null;
   let fallbackMatch = null;
   const maxAttempts = mode === 'random' ? 6 : 16;
+  let onlineRefreshBudget = 4;
+  const today = todayDateStr();
 
   for (let attempt = 0; attempt < Math.min(maxAttempts, candidates.length); attempt++) {
     const stock = candidates[attempt];
-    const hist = await getDailyHistory(stock, fq);
+    const cacheKey = `${stock.secid}_${fq}`;
+    const prev = MEM_CACHE.get(cacheKey);
+    const needRefresh = !prev || prev.data.fetchedDate !== today;
+    const allowOnlineRefresh = onlineRefreshBudget > 0;
+    const hist = await getDailyHistory(stock, fq, { allowOnlineRefresh });
+    if (allowOnlineRefresh && needRefresh && hist && hist.fetchedDate === today) {
+      onlineRefreshBudget--;
+    }
     if (!hist || hist.bars.length < minNeeded) continue;
 
     const allBars = hist.bars;
@@ -819,26 +931,79 @@ function buildSyncedIntradayBars(allBars, curDayIdx, sub5, period, seedStr, cach
   return out;
 }
 
-// Background pre-warmer: pulls latest real A-share historical K-lines into local cache library
-async function prewarmLatestAShareLibrary(limit = 24) {
-  const aPool = getMarketPool('a');
-  const slice = aPool.slice(0, Math.min(limit, aPool.length));
-  const concurrency = 4;
-  let idx = 0;
+// Background auto-updater: silently refreshes stale cached & pool K-lines once per day when online
+async function prewarmLatestAShareLibrary(limit = 40) {
+  if (autoSyncRunning || !canTryOnline()) return getCacheStats();
+  autoSyncRunning = true;
+  try {
+    const today = todayDateStr();
+    const meta = loadSyncMeta();
+    if (meta.lastSyncDate === today) {
+      return getCacheStats();
+    }
 
-  async function worker() {
-    while (idx < slice.length) {
-      const cur = slice[idx++];
-      try {
-        await getDailyHistory(cur, 'qfq');
-      } catch {
-        // continue silently
+    const aPool = getMarketPool('a');
+    const hkPool = getMarketPool('hk');
+    const seen = new Set();
+    const queue = [];
+
+    // Prioritize existing local cached stocks first so the offline library stays fresh
+    for (const s of [...aPool, ...hkPool]) {
+      const safeKey = `${s.secid}_qfq`.replace(/[^a-zA-Z0-9._-]/g, '_');
+      if (DISK_CACHED_KEYS.has(safeKey) && !seen.has(s.secid)) {
+        seen.add(s.secid);
+        queue.push(s);
       }
     }
-  }
+    for (const s of [...aPool, ...hkPool]) {
+      if (!seen.has(s.secid)) {
+        seen.add(s.secid);
+        queue.push(s);
+      }
+    }
+    if (!queue.length) return getCacheStats();
 
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return getCacheStats();
+    const total = queue.length;
+    let cursor = Math.max(0, Number(meta.cursor) || 0) % total;
+    let checked = 0;
+    let updated = 0;
+    const concurrency = 3;
+
+    async function worker() {
+      while (checked < total && updated < limit && canTryOnline()) {
+        const stock = queue[cursor];
+        cursor = (cursor + 1) % total;
+        checked++;
+
+        const safeKey = `${stock.secid}_qfq`.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const filePath = path.join(CACHE_DIR, `${safeKey}.json`);
+        const disk = readDiskCache(filePath);
+        if (disk && disk.fetchedDate === today) continue;
+
+        try {
+          const res = await getDailyHistory(stock, 'qfq', { allowOnlineRefresh: true });
+          if (res && res.fetchedDate === today) {
+            updated++;
+          }
+        } catch {
+          // continue silently
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    if (updated > 0 || checked >= total) {
+      writeJsonAtomic(SYNC_META_FILE, {
+        lastSyncDate: today,
+        cursor,
+        latestDate: latestSyncedDate
+      });
+    }
+    return getCacheStats();
+  } finally {
+    autoSyncRunning = false;
+  }
 }
 
 module.exports = {
