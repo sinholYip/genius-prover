@@ -2031,6 +2031,27 @@ html, body {
 .archive-body {
   max-height: 62vh;
   gap: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: #2a2c30 transparent;
+}
+
+.archive-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.archive-body::-webkit-scrollbar-track,
+.archive-body::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.archive-body::-webkit-scrollbar-thumb {
+  background: #2a2c30;
+  border-radius: 3px;
+}
+
+.archive-body::-webkit-scrollbar-thumb:hover {
+  background: #3a3d42;
 }
 
 .archive-empty {
@@ -2041,6 +2062,7 @@ html, body {
 }
 
 .archive-round {
+  flex-shrink: 0;
   border: 1px solid var(--border-strong);
   border-radius: 2px;
   background: var(--bg-canvas);
