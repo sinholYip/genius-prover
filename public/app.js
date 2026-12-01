@@ -134,6 +134,8 @@
     positionCostBasis: 0, // 当前持仓周期净投入成本（买入累加、部分卖出扣减，实现同花顺摊薄成本）
     costPrice: 0,
     totalFee: 0,
+    slippagePct: 0.1,
+    totalSlippage: 0,
     startRefPrice: 0,
     initialPosition: null,
     trades: [],
@@ -174,6 +176,8 @@
         positionCostBasis: state.positionCostBasis,
         costPrice: state.costPrice,
         totalFee: state.totalFee,
+        slippagePct: state.slippagePct,
+        totalSlippage: state.totalSlippage,
         startRefPrice: state.startRefPrice,
         initialPosition: state.initialPosition,
         trades: state.trades,
@@ -382,18 +386,36 @@
     refreshOrderEstimate();
   }
 
+  function getSlippedExecPrice(mktPrice, side, orderType = 'market', limitVal = null) {
+    if (!Number.isFinite(mktPrice) || mktPrice <= 0) return 0;
+    const slipRate = Math.max(0, Number(state.slippagePct) || 0) / 100;
+    if (side === 'buy') {
+      const slipped = +(mktPrice * (1 + slipRate)).toFixed(3);
+      if (orderType === 'limit' && Number.isFinite(limitVal) && limitVal > 0) {
+        return +Math.min(limitVal, slipped).toFixed(3);
+      }
+      return slipped;
+    }
+    const slipped = Math.max(0.01, +(mktPrice * (1 - slipRate)).toFixed(3));
+    if (orderType === 'limit' && Number.isFinite(limitVal) && limitVal > 0) {
+      return +Math.max(limitVal, slipped).toFixed(3);
+    }
+    return slipped;
+  }
+
   function computeOrderPreview(overrideExecPrice = null) {
     const latest = getLatestDailyBar();
     const mktPrice = latest ? latest.close : 0;
+    const limInput = parseFloat($('inp-price').value);
     const execPrice = overrideExecPrice != null
       ? overrideExecPrice
-      : (state.orderType === 'limit' ? (parseFloat($('inp-price').value) || mktPrice) : mktPrice);
+      : getSlippedExecPrice(mktPrice, state.side, state.orderType, Number.isFinite(limInput) ? limInput : null);
     const feeRate = getFeeRate(state.market, state.side);
 
     if (!latest || execPrice <= 0) {
       return {
         shares: 0, lots: 0, maxLots: 0, maxAmount: 0,
-        amount: 0, fee: 0, borrow: 0, repay: 0,
+        amount: 0, fee: 0, slippage: 0, borrow: 0, repay: 0,
         execPrice: 0, mktPrice: 0, exceeded: false
       };
     }
@@ -472,7 +494,8 @@
     const lots = Math.floor(shares / 100);
     const amount = shares * execPrice;
     const fee = amount * feeRate;
-    return { shares, lots, maxLots, maxAmount, amount, fee, borrow, repay, execPrice, mktPrice, exceeded };
+    const slippage = Math.abs(execPrice - mktPrice) * shares;
+    return { shares, lots, maxLots, maxAmount, amount, fee, slippage, borrow, repay, execPrice, mktPrice, exceeded };
   }
 
   function renderTradeLog() {
@@ -520,7 +543,7 @@
   }
 
   function refreshOrderEstimate() {
-    const { shares, lots, maxLots, amount, fee, borrow, repay, exceeded } = computeOrderPreview();
+    const { shares, lots, maxLots, amount, fee, slippage, borrow, repay, execPrice, exceeded } = computeOrderPreview();
     const maxHintEl = $('qty-max-hint');
     if (maxHintEl) {
       maxHintEl.textContent = state.side === 'buy' ? `可买 ${maxLots} 手` : `可卖 ${maxLots} 手`;
@@ -532,8 +555,11 @@
     } else if (state.side === 'sell' && repay > 0.01) {
       extra = `（优先还融 ${fmtMoney(repay)}）`;
     }
+    const slipNote = state.slippagePct > 0 && execPrice > 0
+      ? ` · 滑点价 ${window.KlineChart.fmtPrice(execPrice)} (约 ${fmtMoney(slippage)})`
+      : '';
     const capNote = exceeded ? '（已按上限折算）' : '';
-    $('est-fee').textContent = `预计 ${lots} 手（${shares} 股）· 金额 ${fmtMoney(amount)}${extra} · 手续费 ${fmtMoney(fee)}${capNote}`;
+    $('est-fee').textContent = `预计 ${lots} 手（${shares} 股）· 金额 ${fmtMoney(amount)}${extra} · 手续费 ${fmtMoney(fee)}${slipNote}${capNote}`;
 
     // Every timeframe (日/周/月/60/30/15/5分) is synchronized and tradeable immediately on start!
     const canTrade = state.active && !state.settled;
@@ -590,13 +616,14 @@
     const mode = $('sel-mode').value;
     const difficulty = $('sel-difficulty').value;
     const leverage = parseFloat($('sel-leverage').value) || 1;
+    const slippagePct = Math.max(0, parseFloat($('sel-slippage')?.value) || 0);
     const prevLevelId = state.levelId;
 
     try {
       const resp = await fetch('/api/level/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ market, initialCash, duration, fq, mode, difficulty, leverage, prevLevelId })
+        body: JSON.stringify({ market, initialCash, duration, fq, mode, difficulty, leverage, slippagePct, prevLevelId })
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || '开局失败');
@@ -611,6 +638,7 @@
       state.mode = data.mode;
       state.difficulty = data.difficulty;
       state.leverage = data.leverage || 1;
+      state.slippagePct = Number.isFinite(Number(data.slippagePct)) ? Number(data.slippagePct) : slippagePct;
       state.limitPct = data.limitPct;
       state.startIdx = data.startIdx;
       state.step = 0;
@@ -635,6 +663,7 @@
       state.positionCostBasis = 0;
       state.costPrice = 0;
       state.totalFee = 0;
+      state.totalSlippage = 0;
       state.initialPosition = null;
       state.trades = [];
       state.startRefPrice = data.bars[data.bars.length - 1]?.close || 1;
@@ -816,8 +845,10 @@
           const feeRate = getFeeRate(state.market, 'sell');
           const liqShares = state.shares;
           if (liqShares > 0) {
-            const amt = liqShares * latest.close;
+            const liqExecPrice = getSlippedExecPrice(latest.close, 'sell', 'market');
+            const amt = liqShares * liqExecPrice;
             const fee = amt * feeRate;
+            const slipCost = Math.max(0, (latest.close - liqExecPrice) * liqShares);
             let proceeds = amt - fee;
             const payInt = Math.min(proceeds, state.accruedInterest);
             state.accruedInterest -= payInt;
@@ -832,6 +863,7 @@
             state.positionCostBasis = 0;
             state.costPrice = 0;
             state.totalFee += fee;
+            state.totalSlippage += slipCost;
             const afterLiqMetrics = getMarginMetrics(latest.close);
             state.trades.push({
               step: state.step,
@@ -842,9 +874,10 @@
               side: 'sell',
               orderType: 'forced',
               shares: liqShares,
-              price: latest.close,
+              price: liqExecPrice,
               amount: amt,
               fee,
+              slippage: slipCost,
               costAfter: 0,
               sharesAfter: 0,
               cashAfter: state.cash,
@@ -933,7 +966,8 @@
     }
 
     const feeRate = getFeeRate(state.market, state.side);
-    const execPrice = mktPrice;
+    const limVal = state.orderType === 'limit' ? parseFloat($('inp-price').value) : null;
+    const execPrice = getSlippedExecPrice(mktPrice, state.side, state.orderType, limVal);
 
     // Compute MA20 relation for objective trend review
     const dailyInd = window.Indicators.computeAll(state.dailyBars, state.limitPct);
@@ -970,6 +1004,7 @@
       }
       const amt = shares * execPrice;
       const fee = amt * feeRate;
+      const slipCost = Math.max(0, (execPrice - mktPrice) * shares);
       const totalCost = amt + fee;
       const prevBasis = state.shares > 0 ? state.positionCostBasis : 0;
       const newTotalShares = state.shares + shares;
@@ -988,13 +1023,14 @@
       state.positionCostBasis = newBasis;
       state.costPrice = newCost;
       state.totalFee += fee;
+      state.totalSlippage += slipCost;
 
       if (state.market === 'a') {
         state.lockedShares = (state.lockedOnStep === state.step ? state.lockedShares : 0) + shares;
         state.lockedOnStep = state.step;
       }
 
-      const afterBuyMetrics = getMarginMetrics(execPrice);
+      const afterBuyMetrics = getMarginMetrics(mktPrice);
       state.trades.push({
         step: state.step,
         sub5: state.sub5,
@@ -1007,6 +1043,7 @@
         price: execPrice,
         amount: amt,
         fee,
+        slippage: slipCost,
         borrowed,
         costAfter: state.costPrice,
         sharesAfter: state.shares,
@@ -1044,6 +1081,7 @@
 
       const amt = shares * execPrice;
       const fee = amt * feeRate;
+      const slipCost = Math.max(0, (mktPrice - execPrice) * shares);
       const netProceeds = amt - fee;
       let proceeds = netProceeds;
 
@@ -1066,6 +1104,7 @@
       state.cash += proceeds;
       state.shares -= shares;
       state.totalFee += fee;
+      state.totalSlippage += slipCost;
 
       // 同花顺摊薄持仓成本：卖出净回款扣减持仓总成本，盈利减仓降低成本线（甚至负成本），亏损减仓抬高成本线
       if (state.shares <= 0) {
@@ -1077,7 +1116,7 @@
         state.costPrice = state.positionCostBasis / state.shares;
       }
 
-      const afterSellMetrics = getMarginMetrics(execPrice);
+      const afterSellMetrics = getMarginMetrics(mktPrice);
       state.trades.push({
         step: state.step,
         sub5: state.sub5,
@@ -1090,6 +1129,7 @@
         price: execPrice,
         amount: amt,
         fee,
+        slippage: slipCost,
         repaid,
         costAfter: state.shares > 0 ? state.costPrice : 0,
         sharesAfter: state.shares,
@@ -1151,12 +1191,16 @@
           <div class="res-cell"><div class="res-k">累计融资利息</div><div class="res-v num">${fmtMoney(totalInterest)}</div></div>
         `
         : '';
+      const slipCell = state.slippagePct > 0
+        ? `<div class="res-cell span-2"><div class="res-k">实盘滑点成本（单边 ${state.slippagePct}%）</div><div class="res-v num">${fmtMoney(state.totalSlippage)}</div></div>`
+        : '';
       $('result-body').innerHTML = `
         <div class="res-cell"><div class="res-k">起始资金</div><div class="res-v num">${fmtMoney(state.initialCash)}</div></div>
         <div class="res-cell"><div class="res-k">${state.leverage > 1 ? '最终自有净资产' : '最终总资产'}</div><div class="res-v num">${fmtMoney(finalTotal)}</div></div>
         <div class="res-cell"><div class="res-k">剩余持仓</div><div class="res-v num">${state.shares} 股</div></div>
         <div class="res-cell"><div class="res-k">累计手续费</div><div class="res-v num">${fmtMoney(state.totalFee)}</div></div>
         ${marginCells}
+        ${slipCell}
         <div class="res-cell span-2">
           <div class="res-k">本关盈亏</div>
           <div class="res-v num ${pnlCls}">${sign}${fmtMoney(pnl)}（${sign}${retPct.toFixed(2)}%）</div>
@@ -1193,7 +1237,9 @@
                 : '';
               return `第${(t.step || 0) + 1}日 ${sTxt}@${window.KlineChart.fmtPrice(t.price)} (${escHtml(t.reason || '')}${rTxt})`;
             }).join(' · ')
-            : '本关未触发多头回踩买点，量化克隆全程空仓观望。';
+            : (qc.skippedLowLiq
+              ? `本关标的 20 日均成交额不足 ${qc.minAvgAmtYi || 2} 亿元，量化克隆自动空仓避开低流动性小盘股。`
+              : '本关未触发多头回踩买点，量化克隆全程空仓观望。');
           qpkEl.innerHTML = `
             <div class="rpk-head">
               <span>量化克隆同台 PK（你的DNA + 风控）</span>
@@ -1366,6 +1412,8 @@
           startRefPrice: state.startRefPrice,
           endPrice,
           totalFee: +state.totalFee.toFixed(2),
+          totalSlippage: +state.totalSlippage.toFixed(2),
+          slippagePct: state.slippagePct,
           totalInterest: +totalInterest.toFixed(2),
           liquidated: state.liquidated
         },
@@ -1441,6 +1489,7 @@
     state.marginAlertLevel = 'safe';
     state.positionCostBasis = 0;
     state.costPrice = 0;
+    state.totalSlippage = 0;
     state.initialPosition = null;
     state.trades = [];
     $('result-card').classList.add('hidden');
@@ -1798,17 +1847,64 @@
   // ---------- Personal Quant Lab (Backtest / Daily Scanner / DNA & PK) ----------
   let activeQuantTab = 'backtest';
   let lastQuantCurves = null;
+  let quantConfigLoaded = false;
+
+  function applyQuantConfigToUI(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    if ($('qp-lookback') && cfg.lookback) $('qp-lookback').value = cfg.lookback;
+    if ($('qp-min-amt') && cfg.minAvgAmtYi !== undefined) $('qp-min-amt').value = String(cfg.minAvgAmtYi);
+    if ($('qp-max-hold') && cfg.maxHoldings !== undefined) $('qp-max-hold').value = String(cfg.maxHoldings);
+    if ($('qp-init-pos') && cfg.initPosPct !== undefined) $('qp-init-pos').value = String(cfg.initPosPct);
+    if ($('qp-add-pos') && cfg.addPosPct !== undefined) $('qp-add-pos').value = String(cfg.addPosPct);
+    if ($('qp-stop-loss') && cfg.stopLossPct !== undefined) $('qp-stop-loss').value = String(cfg.stopLossPct);
+    if ($('qp-ma20-break') && cfg.ma20BreakPct !== undefined) $('qp-ma20-break').value = String(cfg.ma20BreakPct);
+    if ($('qp-trail-act') && cfg.trailActivatePct !== undefined) $('qp-trail-act').value = String(cfg.trailActivatePct);
+    if ($('qp-breadth') && cfg.minBreadthPct !== undefined) $('qp-breadth').value = String(cfg.minBreadthPct);
+    if ($('qp-slippage') && cfg.slippagePct !== undefined) $('qp-slippage').value = String(cfg.slippagePct);
+    if ($('qp-ma60') && cfg.requireMa60 !== undefined) $('qp-ma60').checked = Boolean(cfg.requireMa60);
+  }
+
+  async function ensureQuantConfigLoaded() {
+    if (quantConfigLoaded) return;
+    quantConfigLoaded = true;
+    try {
+      const r = await fetch('/api/quant/config');
+      if (r.ok) {
+        const cfg = await r.json();
+        applyQuantConfigToUI(cfg);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function saveQuantConfigLocal() {
+    try {
+      const params = getQuantParamsFromUI();
+      const r = await fetch('/api/quant/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params)
+      });
+      if (!r.ok) throw new Error('保存失败');
+      showToast('已保存策略参数至本地 data/quant-strategy.json', 'ok', 2400);
+    } catch (err) {
+      showToast('保存本地策略失败：' + err.message, 'error', 2600);
+    }
+  }
 
   function getQuantParamsFromUI() {
     return {
       lookback: $('qp-lookback')?.value || '2y',
-      maxHoldings: Number($('qp-max-hold')?.value) || 4,
-      initPosPct: Number($('qp-init-pos')?.value) || 20,
-      addPosPct: Number($('qp-add-pos')?.value) ?? 30,
-      stopLossPct: Number($('qp-stop-loss')?.value) || 9.5,
-      ma20BreakPct: Number($('qp-ma20-break')?.value) ?? 5.5,
-      trailActivatePct: Number($('qp-trail-act')?.value) || 18,
+      minAvgAmtYi: Math.max(0, Number($('qp-min-amt')?.value ?? 2) || 0),
+      maxHoldings: Number($('qp-max-hold')?.value) || 5,
+      initPosPct: Number($('qp-init-pos')?.value) || 10,
+      addPosPct: Number($('qp-add-pos')?.value) ?? 10,
+      stopLossPct: Number($('qp-stop-loss')?.value) || 10,
+      ma20BreakPct: Number($('qp-ma20-break')?.value) ?? 6,
+      trailActivatePct: Number($('qp-trail-act')?.value) || 20,
       minBreadthPct: Number($('qp-breadth')?.value) || 0,
+      slippagePct: Math.max(0, Number($('qp-slippage')?.value) || 0),
       requireMa60: $('qp-ma60') ? $('qp-ma60').checked : true
     };
   }
@@ -1939,7 +2035,7 @@
       const e = data.enhanced;
       const b = data.baseline;
       if (metaEl) {
-        metaEl.textContent = `区间：${data.startDate} ~ ${data.endDate}（${data.tradingDays} 个交易日 · ${data.universeCount} 只真实 A 股 · 初始 100 万 · 最大持股 ${params.maxHoldings} 只）`;
+        metaEl.textContent = `区间：${data.startDate} ~ ${data.endDate}（${data.tradingDays} 个交易日 · ${data.universeCount} 只真实 A 股 · 流动性≥${data.params?.minAvgAmtYi ?? params.minAvgAmtYi}亿 · 最大持股 ${params.maxHoldings} 只 · 单边滑点 ${data.params?.slippagePct ?? params.slippagePct}%）`;
       }
 
       const fmtPct = v => `${v >= 0 ? '+' : ''}${Number(v || 0).toFixed(2)}%`;
@@ -1957,7 +2053,7 @@
               <div>盈亏因子：<strong>${e.profitFactor}</strong></div>
               <div>平仓/均持：<strong>${e.closedCount} 笔 / ${e.avgHoldDays}日</strong></div>
               <div>净盈亏：<strong class="${clsPct(e.netPnl)}">${e.netPnl >= 0 ? '+' : ''}${fmtMoney(e.netPnl)}</strong></div>
-              <div>累计手续费：<strong>${fmtMoney(e.totalFee)}</strong></div>
+              <div>费 / 滑点：<strong>${fmtMoney(e.totalFee)} / ${fmtMoney(e.totalSlippage || 0)}</strong></div>
             </div>
           </div>
           <div class="qcmp-card">
@@ -1970,7 +2066,7 @@
               <div>盈亏因子：<strong>${b.profitFactor}</strong></div>
               <div>平仓/均持：<strong>${b.closedCount} 笔 / ${b.avgHoldDays}日</strong></div>
               <div>净盈亏：<strong class="${clsPct(b.netPnl)}">${b.netPnl >= 0 ? '+' : ''}${fmtMoney(b.netPnl)}</strong></div>
-              <div>累计手续费：<strong>${fmtMoney(b.totalFee)}</strong></div>
+              <div>费 / 滑点：<strong>${fmtMoney(b.totalFee)} / ${fmtMoney(b.totalSlippage || 0)}</strong></div>
             </div>
           </div>
           <div class="qcmp-card">
@@ -2036,18 +2132,26 @@
   async function runQuantScanUI() {
     const metaEl = $('qscan-meta');
     const tblEl = $('qscan-table');
-    if (tblEl) tblEl.innerHTML = '<div class="archive-empty">正在按你的 DNA 扫描全缓存 A 股池...</div>';
+    const scope = $('qscan-scope')?.value === 'cache' ? 'cache' : 'market';
+    if (tblEl) {
+      tblEl.innerHTML = scope === 'market'
+        ? '<div class="archive-empty">正在扫描全 A 股实时行情（自动剔除 ST/退市与低流动性标的），首次约需 3～6 秒...</div>'
+        : '<div class="archive-empty">正在扫描本地缓存 A 股池...</div>';
+    }
     try {
       const params = getQuantParamsFromUI();
       const q = ($('qscan-query')?.value || '').trim();
       const qs = new URLSearchParams({
+        scope,
         query: q,
-        limit: '40',
+        limit: '50',
+        minAvgAmtYi: String(params.minAvgAmtYi),
         initPosPct: String(params.initPosPct),
         addPosPct: String(params.addPosPct),
         stopLossPct: String(params.stopLossPct),
         ma20BreakPct: String(params.ma20BreakPct),
         minBreadthPct: String(params.minBreadthPct),
+        slippagePct: String(params.slippagePct),
         requireMa60: params.requireMa60 ? '1' : '0'
       });
       const r = await fetch(`/api/quant/scan?${qs.toString()}`);
@@ -2056,7 +2160,10 @@
 
       if (metaEl) {
         const warn = data.regimeWarning ? ' · ⚠️ 市场广度偏弱建议轻仓/空仓' : '';
-        metaEl.textContent = `截止 ${data.latestDate} · 共扫 ${data.scannedCount} 只 · 强匹配买点 ${data.triggeredCount} 只 · 站上MA20广度 ${data.marketBreadthPct}%${warn}`;
+        const srcText = data.source === 'full_market'
+          ? `全A活跃非ST池 ${data.marketLiquidPool || 0} 只（已剔除ST ${data.excludedStCount || 0} 只）· 深度评估 ${data.scannedCount} 只`
+          : `本地缓存 ${data.scannedCount} 只（已剔除<${params.minAvgAmtYi}亿 ${data.filteredLowLiqCount || 0} 只）`;
+        metaEl.textContent = `截止 ${data.latestDate || '--'} · ${srcText} · 强匹配买点 ${data.triggeredCount} 只 · 站上MA20广度 ${data.marketBreadthPct}%${warn}`;
       }
 
       const items = Array.isArray(data.items) ? data.items : [];
@@ -2072,6 +2179,7 @@
               <th>风控灯 / 信号</th>
               <th>标的</th>
               <th>DNA分</th>
+              <th>20日均额</th>
               <th>现价 / 涨跌</th>
               <th>距MA5 / MA20</th>
               <th>量比</th>
@@ -2087,11 +2195,13 @@
               const chgCls = x.pctChg > 0 ? 'up' : x.pctChg < 0 ? 'down' : 'flat';
               const lightCls = x.riskLight === 'green' ? 'qlight-green' : x.riskLight === 'red' ? 'qlight-red' : 'qlight-yellow';
               const scoreCls = x.score >= 85 ? 'qscore-pill qscore-hi' : 'qscore-pill';
+              const amtCls = x.liqPass ? '' : 'down';
               return `
                 <tr>
                   <td><span class="qlight ${lightCls}"><i class="qlight-dot"></i>${escHtml(x.signalLabel)}</span></td>
                   <td><strong>${escHtml(x.code)}</strong> ${escHtml(x.name)}</td>
                   <td class="num"><span class="${scoreCls}">${x.score}</span></td>
+                  <td class="num ${amtCls}">${Number(x.avgAmt20Yi || 0).toFixed(2)}亿</td>
                   <td class="num">${window.KlineChart.fmtPrice(x.close)} <span class="${chgCls}">(${x.pctChg >= 0 ? '+' : ''}${x.pctChg.toFixed(2)}%)</span></td>
                   <td class="num">${x.distMa5 >= 0 ? '+' : ''}${x.distMa5.toFixed(1)}% / ${x.distMa20 >= 0 ? '+' : ''}${x.distMa20.toFixed(1)}%</td>
                   <td class="num">${x.volRatio.toFixed(2)}x</td>
@@ -2134,6 +2244,7 @@
         const lb = dna.lossBuyProfile || {};
         const sp = dna.sellProfile || {};
         const pa = dna.positionAsymmetry || {};
+        const le = dna.liquidityEdge || {};
         dnaEl.innerHTML = `
           <div class="qdna-card num">
             <div class="qdna-k">盈利关买点 DNA（${wb.count || 0} 笔）</div>
@@ -2142,9 +2253,10 @@
             <div>买入当日均涨跌：<strong>${wb.avgDayChgPct >= 0 ? '+' : ''}${wb.avgDayChgPct || 0}%</strong></div>
           </div>
           <div class="qdna-card num">
-            <div class="qdna-k">亏损关买点警示（${lb.count || 0} 笔）</div>
-            <div>MA5&gt;MA20：<strong>${lb.ma5GtMa20Pct || 0}%</strong> · MA20&gt;MA60：<strong>${lb.ma20GtMa60Pct || 0}%</strong></div>
-            <div>均距 MA20：<strong class="down">${lb.avgDistMa20Pct || 0}%</strong> · 均距 MA60：<strong class="down">${lb.avgDistMa60Pct || 0}%</strong></div>
+            <div class="qdna-k">流动性胜率分化（门槛 ${le.thresholdYi || 2} 亿）</div>
+            <div>高流动性(≥${le.thresholdYi || 2}亿)：<strong class="up">${le.hiLiqCount || 0}关 · 胜率 ${le.hiLiqWinRatePct || 0}% · 均 +${le.hiLiqAvgRetPct || 0}%</strong></div>
+            <div>低流动性(&lt;${le.thresholdYi || 2}亿)：<strong class="down">${le.loLiqCount || 0}关 · 胜率 ${le.loLiqWinRatePct || 0}% · 均 ${le.loLiqAvgRetPct >= 0 ? '+' : ''}${le.loLiqAvgRetPct || 0}%</strong></div>
+            <div>高流动性净赚：<strong class="up">+${fmtMoney(le.hiLiqNetPnl || 0)}</strong></div>
           </div>
           <div class="qdna-card num">
             <div class="qdna-k">卖出特征（${sp.winCount || 0}盈 / ${sp.lossCount || 0}亏）</div>
@@ -2152,10 +2264,10 @@
             <div>止损卖均亏：<strong class="down">${sp.avgLossPct || 0}%</strong>（均距MA20 ${sp.avgLossDistMa20Pct || 0}%）</div>
           </div>
           <div class="qdna-card num">
-            <div class="qdna-k">仓位结构监测</div>
-            <div>主升浪平均峰值仓位：<strong>${pa.bullAvgPeakPosPct || 0}%</strong></div>
-            <div>单边下跌平均峰值仓位：<strong class="down">${pa.bearAvgPeakPosPct || 0}%</strong></div>
-            <div>目标：主升浪加仓至 40%+，下跌禁补仓</div>
+            <div class="qdna-k">仓位纪律 &amp; 亏损警示</div>
+            <div>单标投入上限：<strong>≤20%</strong>（10%首仓+10%盈利加仓，涨破20%移动止盈）</div>
+            <div>主升浪均峰值：<strong>${pa.bullAvgPeakPosPct || 0}%</strong> · 下跌均峰值：<strong class="down">${pa.bearAvgPeakPosPct || 0}%</strong>（破20%红线！）</div>
+            <div>亏损买点均距 MA20：<strong class="down">${lb.avgDistMa20Pct || 0}%</strong></div>
           </div>
         `;
       }
@@ -2249,10 +2361,11 @@
     }
   }
 
-  function openQuantModal(tab = 'backtest') {
+  async function openQuantModal(tab = 'backtest') {
     const modal = $('quant-modal');
     if (!modal) return;
     modal.classList.remove('hidden');
+    await ensureQuantConfigLoaded();
     switchQuantTab(tab);
   }
 
@@ -2766,8 +2879,10 @@
     document.querySelectorAll('.quant-tab').forEach(btn => {
       btn.addEventListener('click', () => switchQuantTab(btn.dataset.qtab));
     });
+    $('btn-quant-save')?.addEventListener('click', saveQuantConfigLocal);
     $('btn-quant-run')?.addEventListener('click', () => switchQuantTab(activeQuantTab));
     $('btn-qscan-go')?.addEventListener('click', runQuantScanUI);
+    $('qscan-scope')?.addEventListener('change', runQuantScanUI);
     $('qscan-query')?.addEventListener('keydown', e => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -3156,6 +3271,7 @@
       renderMainMaChecks();
       syncChartOptions();
       state.leverage = data.leverage || 1;
+      state.slippagePct = Number.isFinite(Number(data.slippagePct)) ? Number(data.slippagePct) : (Number(cs.slippagePct) || 0);
       state.limitPct = data.limitPct;
       state.startIdx = data.startIdx;
       state.step = data.step || 0;
@@ -3182,6 +3298,7 @@
         ? cs.positionCostBasis
         : state.costPrice * state.shares;
       state.totalFee = cs.totalFee || 0;
+      state.totalSlippage = cs.totalSlippage || 0;
       state.initialPosition = cs.initialPosition || null;
       state.trades = Array.isArray(cs.trades) ? cs.trades : [];
       state.startRefPrice = cs.startRefPrice || state.dailyBars[state.startIdx]?.close || data.bars[0].close;
@@ -3194,6 +3311,7 @@
       $('sel-mode').value = state.mode;
       $('sel-difficulty').value = state.difficulty;
       $('sel-leverage').value = String(state.leverage);
+      if ($('sel-slippage')) $('sel-slippage').value = String(state.slippagePct);
 
       const mBadge = $('market-badge');
       mBadge.textContent = state.market === 'hk' ? '港股' : 'A股';

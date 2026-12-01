@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>天才证明器 · 同花顺操盘终端</title>
-  <link rel="stylesheet" href="/styles.css?v=16" />
+  <link rel="stylesheet" href="/styles.css?v=20" />
 </head>
 <body>
   <!-- 同花顺风格顶部行情终端栏（无反馈功能） -->
@@ -301,6 +301,16 @@
                 <option value="2.25">2.25x（80%顶格两融）</option>
               </select>
             </div>
+          </div>
+
+          <div class="field">
+            <label for="sel-slippage">实盘滑点模拟（单边）</label>
+            <select id="sel-slippage">
+              <option value="0">0%（理想无滑点）</option>
+              <option value="0.1" selected>0.10%（活跃股实盘 · 推荐）</option>
+              <option value="0.2">0.20%（普通股实盘）</option>
+              <option value="0.5">0.50%（小盘/急跌冲击压测）</option>
+            </select>
           </div>
 
           <button type="button" id="btn-start" class="btn-primary btn-ths-red">开始本关</button>
@@ -638,9 +648,9 @@
         <div class="quant-header-left">
           <span>个人量化实验室</span>
           <div class="quant-tabs" id="quant-tabs" role="tablist">
-            <button type="button" class="quant-tab active" data-qtab="backtest">策略回测</button>
-            <button type="button" class="quant-tab" data-qtab="scan">风格选股 &amp; 风控</button>
-            <button type="button" class="quant-tab" data-qtab="pk">交割单 DNA &amp; 历史 PK</button>
+            <button type="button" class="quant-tab active" data-qtab="backtest">全池历史回测</button>
+            <button type="button" class="quant-tab" data-qtab="scan">全A选股 &amp; 风控</button>
+            <button type="button" class="quant-tab" data-qtab="pk">我的交割单 DNA &amp; PK</button>
           </div>
         </div>
         <button type="button" id="btn-quant-close" class="settings-close" title="关闭">✕</button>
@@ -655,35 +665,42 @@
             <option value="3y">近 3 年</option>
           </select>
         </label>
+        <label class="qp-item">均额≥(亿)
+          <input type="number" id="qp-min-amt" class="qp-inp qp-num" value="2" min="0" max="30" step="0.5" title="20日日均成交额门槛（亿元），默认2亿自动剔除低流动性小盘股；设为0关闭" />
+        </label>
         <label class="qp-item">最大持股
-          <input type="number" id="qp-max-hold" class="qp-inp qp-num" value="4" min="1" max="10" step="1" />
+          <input type="number" id="qp-max-hold" class="qp-inp qp-num" value="5" min="1" max="10" step="1" title="默认5只×20%单标上限=满仓分散" />
         </label>
         <label class="qp-item">首仓%
-          <input type="number" id="qp-init-pos" class="qp-inp qp-num" value="20" min="5" max="50" step="5" />
+          <input type="number" id="qp-init-pos" class="qp-inp qp-num" value="10" min="5" max="50" step="5" title="首仓试错仓位%，单标投入上限=首仓+加仓（默认20%）" />
         </label>
         <label class="qp-item">盈利加仓%
-          <input type="number" id="qp-add-pos" class="qp-inp qp-num" value="30" min="0" max="60" step="5" />
+          <input type="number" id="qp-add-pos" class="qp-inp qp-num" value="10" min="0" max="60" step="5" title="仅浮盈右侧加仓，单标投入成本封顶20%；涨破20%不强行调仓，交由移动止盈" />
         </label>
         <label class="qp-item">硬止损%
-          <input type="number" id="qp-stop-loss" class="qp-inp qp-num" value="9.5" min="2" max="18" step="0.5" />
+          <input type="number" id="qp-stop-loss" class="qp-inp qp-num" value="10" min="2" max="18" step="0.5" />
         </label>
         <label class="qp-item">破MA20%
-          <input type="number" id="qp-ma20-break" class="qp-inp qp-num" value="5.5" min="0" max="8" step="0.5" />
+          <input type="number" id="qp-ma20-break" class="qp-inp qp-num" value="6" min="0" max="8" step="0.5" />
         </label>
         <label class="qp-item">移动止盈%
-          <input type="number" id="qp-trail-act" class="qp-inp qp-num" value="18" min="5" max="35" step="1" />
+          <input type="number" id="qp-trail-act" class="qp-inp qp-num" value="20" min="5" max="35" step="1" />
         </label>
         <label class="qp-item">广度门槛%
           <input type="number" id="qp-breadth" class="qp-inp qp-num" value="0" min="0" max="70" step="5" title="0表示关闭；如设35则全池站上MA20比例低于35%时暂停开新仓" />
         </label>
+        <label class="qp-item">滑点%
+          <input type="number" id="qp-slippage" class="qp-inp qp-num" value="0.1" min="0" max="1.5" step="0.05" title="单边成交滑点（买入加价、卖出减价），默认0.1%（双边0.2%）" />
+        </label>
         <label class="qp-check"><input type="checkbox" id="qp-ma60" checked /> MA20&gt;MA60</label>
+        <button type="button" id="btn-quant-save" class="tool-btn" style="height:24px;border-color:var(--border-strong);" title="仅保存到本地 data/quant-strategy.json（不上传）">保存本地</button>
         <button type="button" id="btn-quant-run" class="btn-stg-ok qp-run-btn">运行测算</button>
       </div>
 
       <div class="settings-body quant-body">
         <!-- Tab 1: 多股组合历史回测 -->
         <div id="qpanel-backtest" class="quant-panel">
-          <div class="quant-meta-line num" id="qbt-meta">点击「运行测算」在本地缓存真实 A 股库上跑多股组合回测...</div>
+          <div class="quant-meta-line num" id="qbt-meta">在本地缓存真实 A 股多年历史行情上做大样本组合回测（查看个人历史交割单请切到「我的交割单 DNA &amp; PK」）。</div>
           <div class="quant-cmp-grid" id="qbt-summary"></div>
           <div class="quant-chart-card">
             <div class="quant-chart-head">
@@ -703,7 +720,11 @@
         <!-- Tab 2: 每日风格选股 & 风控扫描 -->
         <div id="qpanel-scan" class="quant-panel hidden">
           <div class="quant-scan-bar">
-            <input type="text" id="qscan-query" class="qscan-inp" placeholder="输入股票代码或名称查单股风控灯，留空扫描全缓存池..." />
+            <select id="qscan-scope" class="qp-inp" style="height:26px;" title="全A市场实时扫描自动剔除ST/退市/低流动性小盘股">
+              <option value="market" selected>全A市场实时扫描（剔除ST/低流动性）</option>
+              <option value="cache">本地缓存快速扫描</option>
+            </select>
+            <input type="text" id="qscan-query" class="qscan-inp" placeholder="输入任意A股代码或名称查风控灯，留空扫全市场..." />
             <button type="button" id="btn-qscan-go" class="btn-stg-ok">扫描选股</button>
             <span class="quant-meta-line num" id="qscan-meta"></span>
           </div>
@@ -721,7 +742,7 @@
       </div>
 
       <div class="settings-footer archive-footer">
-        <span class="archive-path-hint">基于本地真实前复权 A 股库（严格 T+1、涨跌停锁死、整数手与真实佣金印花税）· 仅供复盘研究</span>
+        <span class="archive-path-hint">基于本地真实前复权 A 股库（严格 T+1、涨跌停锁死、整数手、单边滑点与真实佣金印花税）· 仅供复盘研究</span>
         <button type="button" id="btn-quant-ok" class="btn-stg-ok">关闭</button>
       </div>
     </div>
@@ -734,8 +755,8 @@
     <button type="button" id="m-btn-sell" class="m-btn m-sell" disabled>卖出</button>
   </div>
 
-  <script src="/indicators.js?v=16"></script>
-  <script src="/chart.js?v=16"></script>
-  <script src="/app.js?v=16"></script>
+  <script src="/indicators.js?v=20"></script>
+  <script src="/chart.js?v=20"></script>
+  <script src="/app.js?v=20"></script>
 </body>
 </html>

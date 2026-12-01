@@ -3,39 +3,61 @@
 const fs = require('fs');
 const path = require('path');
 const { inferLimitPct } = require('./stockPool');
-const { loadDeliveryOrders } = require('./storage');
+const { loadDeliveryOrders, loadQuantConfig, saveQuantConfig } = require('./storage');
 
 const CACHE_DIR = path.join(__dirname, '..', '.cache', 'klines');
 
+// Generic default template (user's personal strategy parameters are stored locally in gitignored data/quant-strategy.json)
 const DEFAULT_QUANT_PARAMS = {
-  // Entry DNA (calibrated from user's winning trade fingerprint)
-  requireMa60: true,         // MA20 > MA60 medium-long trend filter
-  minMa20SlopePct: 0.3,      // MA20 5-day slope >= +0.3%
-  maxDistMa20Pct: 5.5,       // Do not chase far above MA20
-  pullbackTolPct: 2.8,       // Pullback within +/-2.8% of MA5 or MA10
-  maxEntryChgPct: 3.5,       // Avoid chasing big green candles
-  maxVolRatio: 1.65,         // Calm / contracted volume on pullback
+  minAvgAmtYi: 2.0,          // Liquidity gate: 20-day avg daily amount >= 2.0 亿元 (0 = off)
+  requireMa60: true,         // MA20 > MA60 trend filter
+  minMa20SlopePct: 0.0,      // MA20 5-day slope threshold (%)
+  maxDistMa20Pct: 6.0,       // Max distance above MA20 on entry (%)
+  pullbackTolPct: 2.8,       // Pullback tolerance around MA5/MA10 (%)
+  maxEntryChgPct: 3.5,       // Max daily gain on entry bar (%)
+  maxVolRatio: 1.65,         // Max 5-day volume ratio on pullback entry
 
-  // Position Sizing (Reverse the inverted sizing bug!)
-  initPosPct: 20,            // Initial probe position (%)
-  addPosPct: 30,             // Right-side profit add-on (%) -> max 50% per single-stock round
-  pyramidTriggerPct: 6.0,    // Only add when unrealized profit >= +6% AND above MA20
+  initPosPct: 10,            // Initial probe position (%)
+  addPosPct: 10,             // Right-side profit add-on (%) -> entry cost cap = initPosPct + addPosPct
+  pyramidTriggerPct: 6.0,    // Profit add-on trigger (%)
 
-  // Risk & Exit Discipline (Matches user's actual ~25-35d swing & ~5% MA20 stop DNA)
-  stopLossPct: 9.5,          // Hard stop loss (%)
-  ma20BreakPct: 5.5,         // Exit if close breaks below MA20 by >= 5.5% (avoids A-share noise whipsaw)
-  partialTpPct: 18.0,        // Partial profit taking threshold (%)
-  climaxDistMa20Pct: 13.0,   // Climax extension above MA20 for partial take-profit
-  trailActivatePct: 18.0,    // Activate trailing stop after +18% gain
+  stopLossPct: 10.0,         // Hard stop loss (%)
+  ma20BreakPct: 6.0,         // MA20 breakdown stop (%)
+  partialTpPct: 18.0,        // Climax partial take-profit threshold (%)
+  climaxDistMa20Pct: 12.0,   // Climax distance above MA20 (%)
+  trailActivatePct: 20.0,    // Trailing stop activation gain (%)
   trailDropPct: 11.0,        // Trailing stop pullback from peak (%)
 
-  // Portfolio Backtest settings
   lookback: '2y',            // '1y' | '2y' | '3y'
   initialCash: 1000000,
-  maxHoldings: 4,            // Max concurrent positions in multi-stock portfolio
-  minBreadthPct: 0,          // Optional market breadth gate (0 = off; e.g. 35 pauses new entries in weak breadth)
-  maxStocks: 160             // Max cached A-shares to scan/backtest
+  maxHoldings: 5,            // Max concurrent positions in multi-stock portfolio
+  minBreadthPct: 0,          // Optional market breadth gate (0 = off)
+  slippagePct: 0.1,          // One-way slippage (%)
+  maxStocks: 200             // Max cached A-shares for local portfolio backtest
 };
+
+// In-memory short-TTL caches for full A-share market scanning
+const SNAPSHOT_TTL_MS = 1000 * 60 * 5;   // 5 min
+const KLINE_TTL_MS = 1000 * 60 * 15;     // 15 min
+let marketSnapshotCache = { fetchedAt: 0, minCutoffYi: Infinity, rows: [], excludedSt: 0, totalSeen: 0 };
+const scanKlineCache = new Map();        // code -> { fetchedAt, bars }
+
+function isStOrExcludedName(name) {
+  const s = String(name || '').trim().toUpperCase();
+  if (!s) return true;
+  if (s.includes('ST') || s.includes('退')) return true;
+  if (s.startsWith('N') || s.startsWith('C')) return true;
+  return false;
+}
+
+function isStandardAShareCode(code) {
+  return /^(00|30|60|68)\d{4}$/.test(String(code || ''));
+}
+
+function getEffectiveDefaults() {
+  const local = loadQuantConfig();
+  return local ? { ...DEFAULT_QUANT_PARAMS, ...local } : { ...DEFAULT_QUANT_PARAMS };
+}
 
 function roundNum(val, digits = 2) {
   const n = Number(val);
@@ -51,7 +73,8 @@ function clampNum(val, min, max, fallback) {
 }
 
 function normalizeParams(raw = {}) {
-  const p = { ...DEFAULT_QUANT_PARAMS };
+  const p = getEffectiveDefaults();
+  p.minAvgAmtYi = clampNum(raw.minAvgAmtYi, 0, 50, p.minAvgAmtYi);
   if (raw.requireMa60 !== undefined) p.requireMa60 = Boolean(raw.requireMa60);
   p.minMa20SlopePct = clampNum(raw.minMa20SlopePct, -3, 5, p.minMa20SlopePct);
   p.maxDistMa20Pct = clampNum(raw.maxDistMa20Pct, 2, 20, p.maxDistMa20Pct);
@@ -74,6 +97,7 @@ function normalizeParams(raw = {}) {
   p.initialCash = clampNum(raw.initialCash, 50000, 100000000, p.initialCash);
   p.maxHoldings = Math.round(clampNum(raw.maxHoldings, 1, 10, p.maxHoldings));
   p.minBreadthPct = clampNum(raw.minBreadthPct, 0, 80, p.minBreadthPct);
+  p.slippagePct = clampNum(raw.slippagePct, 0, 1.5, p.slippagePct);
   p.maxStocks = Math.round(clampNum(raw.maxStocks, 20, 400, p.maxStocks));
   return p;
 }
@@ -101,25 +125,37 @@ function computeSeriesIndicators(bars) {
   const ma20 = new Float64Array(n);
   const ma60 = new Float64Array(n);
   const vol5 = new Float64Array(n);
+  const amt20 = new Float64Array(n);
+  const turn20 = new Float64Array(n);
 
-  let s5 = 0, s10 = 0, s20 = 0, s60 = 0, sv5 = 0;
+  let s5 = 0, s10 = 0, s20 = 0, s60 = 0, sv5 = 0, sa20 = 0, st20 = 0;
   for (let i = 0; i < n; i++) {
     const c = bars[i].close;
     const v = bars[i].vol || 0;
+    const a = bars[i].amount || 0;
+    const tu = bars[i].turnover || 0;
     s5 += c;
     s10 += c;
     s20 += c;
     s60 += c;
+    sa20 += a;
+    st20 += tu;
 
     if (i >= 5) s5 -= bars[i - 5].close;
     if (i >= 10) s10 -= bars[i - 10].close;
-    if (i >= 20) s20 -= bars[i - 20].close;
+    if (i >= 20) {
+      s20 -= bars[i - 20].close;
+      sa20 -= (bars[i - 20].amount || 0);
+      st20 -= (bars[i - 20].turnover || 0);
+    }
     if (i >= 60) s60 -= bars[i - 60].close;
 
     ma5[i] = i >= 4 ? s5 / 5 : 0;
     ma10[i] = i >= 9 ? s10 / 10 : 0;
     ma20[i] = i >= 19 ? s20 / 20 : 0;
     ma60[i] = i >= 59 ? s60 / 60 : 0;
+    amt20[i] = i >= 19 ? sa20 / 20 : 0;
+    turn20[i] = i >= 19 ? st20 / 20 : 0;
 
     // 5-day average volume PRIOR to today (i-5 .. i-1) to avoid today's volume diluting ratio
     vol5[i] = i >= 5 ? sv5 / 5 : 0;
@@ -127,7 +163,7 @@ function computeSeriesIndicators(bars) {
     if (i >= 5) sv5 -= (bars[i - 5].vol || 0);
   }
 
-  return { ma5, ma10, ma20, ma60, vol5 };
+  return { ma5, ma10, ma20, ma60, vol5, amt20, turn20 };
 }
 
 function getBarFeatures(bars, ind, i) {
@@ -155,6 +191,8 @@ function getBarFeatures(bars, ind, i) {
     if (bars[k].low < lo20) lo20 = bars[k].low;
   }
   const pos20 = hi20 > lo20 ? ((b.close - lo20) / (hi20 - lo20)) * 100 : 50;
+  const avgAmt20Yi = ind.amt20 && ind.amt20[i] ? ind.amt20[i] / 1e8 : 0;
+  const avgTurn20 = ind.turn20 && ind.turn20[i] ? ind.turn20[i] : 0;
 
   return {
     close: b.close,
@@ -163,6 +201,8 @@ function getBarFeatures(bars, ind, i) {
     low: b.low,
     pctChg: b.pctChg || 0,
     turnover: b.turnover || 0,
+    avgAmt20Yi,
+    avgTurn20,
     ma5: m5,
     ma10: m10,
     ma20: m20,
@@ -221,11 +261,18 @@ function scoreEntrySignal(feat, params) {
     score += 10;
   }
 
+  const liqPass = params.minAvgAmtYi <= 0 || feat.avgAmt20Yi >= params.minAvgAmtYi;
+  if (!liqPass) {
+    reasons.unshift(`低流动性(${feat.avgAmt20Yi.toFixed(2)}亿<${params.minAvgAmtYi}亿)`);
+  } else if (feat.avgAmt20Yi > 0) {
+    reasons.push(`均额${feat.avgAmt20Yi.toFixed(1)}亿`);
+  }
+
   const trendPass = feat.bullShort && (!params.requireMa60 || feat.bullLong) && feat.ma20Slope >= params.minMa20SlopePct;
   const entryPass = aboveMa20Ok && (nearMa5 || nearMa10) && calmCandle;
-  const triggered = trendPass && entryPass;
+  const triggered = liqPass && trendPass && entryPass;
 
-  return { score, triggered, reasons };
+  return { score, liqPass, triggered, reasons };
 }
 
 // Load all cached A-share stock files from .cache/klines
@@ -294,6 +341,7 @@ function simulateSingleStock(bars, options = {}) {
   const ind = computeSeriesIndicators(bars);
   const buyFeeRate = getFeeRate(market, 'buy');
   const sellFeeRate = getFeeRate(market, 'sell');
+  const slipRate = params.slippagePct / 100;
 
   let cash = initialCash;
   let shares = 0;
@@ -305,6 +353,7 @@ function simulateSingleStock(bars, options = {}) {
   let partialTaken = false;
   let cooldownUntil = -1;
   let totalFee = 0;
+  let totalSlippage = 0;
 
   let eqPeak = initialCash;
   let maxDd = 0;
@@ -313,11 +362,13 @@ function simulateSingleStock(bars, options = {}) {
   function execBuy(i, budget, reason) {
     const bar = bars[i];
     if (isLimitUpLocked(bar, limitPct)) return false;
+    const fillPrice = roundNum(bar.close * (1 + slipRate), 3);
     const avail = Math.min(cash, budget);
-    const lots = Math.floor(avail / (bar.close * (1 + buyFeeRate)) / 100) * 100;
+    const lots = Math.floor(avail / (fillPrice * (1 + buyFeeRate)) / 100) * 100;
     if (lots < 100) return false;
-    const amt = lots * bar.close;
+    const amt = lots * fillPrice;
     const fee = amt * buyFeeRate;
+    const slipCost = Math.max(0, (fillPrice - bar.close) * lots);
     cash -= (amt + fee);
     avgCost = (shares * avgCost + amt + fee) / (shares + lots);
     if (shares === 0) {
@@ -329,15 +380,18 @@ function simulateSingleStock(bars, options = {}) {
     shares += lots;
     lastBuyBar = i;
     totalFee += fee;
+    totalSlippage += slipCost;
     const eq = cash + shares * bar.close;
     trades.push({
       step: i - startIdx,
       date: bar.date || '',
       side: 'buy',
       shares: lots,
-      price: bar.close,
+      price: fillPrice,
+      mktPrice: bar.close,
       amount: roundNum(amt, 2),
       fee: roundNum(fee, 2),
+      slippage: roundNum(slipCost, 2),
       positionRatioPct: eq > 0 ? roundNum((shares * bar.close / eq) * 100, 1) : 0,
       reason
     });
@@ -351,14 +405,17 @@ function simulateSingleStock(bars, options = {}) {
     if (isLimitDownLocked(bar, limitPct)) return false;
     const qty = Math.min(shares, Math.floor(sellShares / 100) * 100);
     if (qty < 100) return false;
-    const amt = qty * bar.close;
+    const fillPrice = Math.max(0.01, roundNum(bar.close * (1 - slipRate), 3));
+    const amt = qty * fillPrice;
     const fee = amt * sellFeeRate;
+    const slipCost = Math.max(0, (bar.close - fillPrice) * qty);
     const basis = avgCost * qty;
     const realizedPnl = (amt - fee) - basis;
     const realizedPnlPct = basis > 0 ? (realizedPnl / basis) * 100 : 0;
     cash += (amt - fee);
     shares -= qty;
     totalFee += fee;
+    totalSlippage += slipCost;
     const holdDays = openBar >= 0 ? Math.max(0, i - openBar) : 0;
     if (shares <= 0) {
       shares = 0;
@@ -374,9 +431,11 @@ function simulateSingleStock(bars, options = {}) {
       date: bar.date || '',
       side: 'sell',
       shares: qty,
-      price: bar.close,
+      price: fillPrice,
+      mktPrice: bar.close,
       amount: roundNum(amt, 2),
       fee: roundNum(fee, 2),
+      slippage: roundNum(slipCost, 2),
       positionRatioPct: eq > 0 ? roundNum((shares * bar.close / eq) * 100, 1) : 0,
       realizedPnl: roundNum(realizedPnl, 2),
       realizedPnlPct: roundNum(realizedPnlPct, 2),
@@ -463,8 +522,12 @@ function simulateSingleStock(bars, options = {}) {
           feat.distMa20 <= params.maxDistMa20Pct + 5 &&
           i > openBar
         ) {
-          const budget = eq * (params.addPosPct / 100);
-          if (execBuy(i, budget, `浮盈+${unrealPct.toFixed(1)}%右侧加仓`)) {
+          // Respect single-stock entry cost cap (initPosPct + addPosPct): if already >= cap by cost, do not add
+          const capPct = params.initPosPct + params.addPosPct;
+          const curCostRatioPct = eq > 0 ? ((shares * avgCost) / eq) * 100 : 0;
+          const roomPct = Math.max(0, capPct - curCostRatioPct);
+          const budget = eq * (Math.min(params.addPosPct, roomPct) / 100);
+          if (budget > 0 && execBuy(i, budget, `浮盈+${unrealPct.toFixed(1)}%右侧加仓(限${capPct}%)`)) {
             addCount += 1;
           }
         }
@@ -526,6 +589,8 @@ function simulateSingleStock(bars, options = {}) {
     buyCount: buys.length,
     sellCount: sells.length,
     totalFee: roundNum(totalFee, 2),
+    totalSlippage: roundNum(totalSlippage, 2),
+    slippagePct: params.slippagePct,
     trades
   };
 }
@@ -570,6 +635,7 @@ function runPortfolioBacktest(rawParams = {}) {
     const cooldowns = new Map(); // code -> dateIdx
     const closedTrades = [];
     let totalFee = 0;
+    let totalSlippage = 0;
     let totalBuys = 0;
     let totalSells = 0;
     let peakEq = params.initialCash;
@@ -584,9 +650,10 @@ function runPortfolioBacktest(rawParams = {}) {
 
     const buyFeeRate = getFeeRate('a', 'buy');
     const sellFeeRate = getFeeRate('a', 'sell');
-    const slotTargetPct = 100 / params.maxHoldings;
-    const initSlotRatio = Math.min(slotTargetPct * 0.55, params.initPosPct) / 100;
-    const addSlotRatio = Math.min(slotTargetPct * 0.45, params.addPosPct) / 100;
+    const slipRate = params.slippagePct / 100;
+    const singleCapPct = Math.min(100 / params.maxHoldings, params.initPosPct + params.addPosPct);
+    const initSlotRatio = Math.min(singleCapPct, params.initPosPct) / 100;
+    const addSlotRatio = Math.max(0, Math.min(singleCapPct - params.initPosPct, params.addPosPct)) / 100;
 
     for (let dIdx = 0; dIdx < simDates.length; dIdx++) {
       const date = simDates[dIdx];
@@ -621,14 +688,17 @@ function runPortfolioBacktest(rawParams = {}) {
         const doSell = (qty, reason) => {
           const q = Math.min(pos.shares, Math.floor(qty / 100) * 100);
           if (q < 100) return false;
-          const amt = q * bar.close;
+          const fillPrice = Math.max(0.01, roundNum(bar.close * (1 - slipRate), 3));
+          const amt = q * fillPrice;
           const fee = amt * sellFeeRate;
+          const slipCost = Math.max(0, (bar.close - fillPrice) * q);
           const basis = pos.avgCost * q;
           const rPnl = (amt - fee) - basis;
           const rPnlPct = basis > 0 ? (rPnl / basis) * 100 : 0;
           cash += (amt - fee);
           pos.shares -= q;
           totalFee += fee;
+          totalSlippage += slipCost;
           totalSells += 1;
           closedTrades.push({
             code: pos.stock.code,
@@ -637,7 +707,7 @@ function runPortfolioBacktest(rawParams = {}) {
             closeDate: date,
             holdingDays: Math.max(1, dIdx - pos.openDateIdx),
             buyPrice: roundNum(pos.avgCost, 2),
-            sellPrice: bar.close,
+            sellPrice: fillPrice,
             shares: q,
             pnl: roundNum(rPnl, 2),
             pnlPct: roundNum(rPnlPct, 2),
@@ -676,7 +746,7 @@ function runPortfolioBacktest(rawParams = {}) {
             }
           }
 
-          // Right-side profit pyramid add-on
+          // Right-side profit pyramid add-on (strictly capped by single-stock entry cost cap; rallied weight >20% is untouched)
           if (
             pos.addCount === 0 &&
             addSlotRatio > 0 &&
@@ -686,17 +756,22 @@ function runPortfolioBacktest(rawParams = {}) {
             feat.distMa20 <= params.maxDistMa20Pct + 5 &&
             !isLimitUpLocked(bar, pos.stock.limitPct)
           ) {
-            const budget = Math.min(cash, equity * addSlotRatio);
-            const lots = Math.floor(budget / (bar.close * (1 + buyFeeRate)) / 100) * 100;
+            const fillPrice = roundNum(bar.close * (1 + slipRate), 3);
+            const curCostRatio = equity > 0 ? (pos.shares * pos.avgCost) / equity : 0;
+            const roomRatio = Math.max(0, (singleCapPct / 100) - curCostRatio);
+            const budget = Math.min(cash, equity * Math.min(addSlotRatio, roomRatio));
+            const lots = Math.floor(budget / (fillPrice * (1 + buyFeeRate)) / 100) * 100;
             if (lots >= 100) {
-              const amt = lots * bar.close;
+              const amt = lots * fillPrice;
               const fee = amt * buyFeeRate;
+              const slipCost = Math.max(0, (fillPrice - bar.close) * lots);
               cash -= (amt + fee);
               pos.avgCost = (pos.shares * pos.avgCost + amt + fee) / (pos.shares + lots);
               pos.shares += lots;
               pos.lastBuyDateIdx = dIdx;
               pos.addCount += 1;
               totalFee += fee;
+              totalSlippage += slipCost;
               totalBuys += 1;
             }
           }
@@ -711,17 +786,20 @@ function runPortfolioBacktest(rawParams = {}) {
             }
           }
           if (pos.addCount < 3 && dIdx - pos.lastBuyDateIdx >= 6 && unrealPct <= -4 && feat.distMa20 < -1.5 && !isLimitUpLocked(bar, pos.stock.limitPct)) {
+            const fillPrice = roundNum(bar.close * (1 + slipRate), 3);
             const budget = Math.min(cash, equity * 0.10);
-            const lots = Math.floor(budget / (bar.close * (1 + buyFeeRate)) / 100) * 100;
+            const lots = Math.floor(budget / (fillPrice * (1 + buyFeeRate)) / 100) * 100;
             if (lots >= 100) {
-              const amt = lots * bar.close;
+              const amt = lots * fillPrice;
               const fee = amt * buyFeeRate;
+              const slipCost = Math.max(0, (fillPrice - bar.close) * lots);
               cash -= (amt + fee);
               pos.avgCost = (pos.shares * pos.avgCost + amt + fee) / (pos.shares + lots);
               pos.shares += lots;
               pos.lastBuyDateIdx = dIdx;
               pos.addCount += 1;
               totalFee += fee;
+              totalSlippage += slipCost;
               totalBuys += 1;
             }
           }
@@ -761,8 +839,12 @@ function runPortfolioBacktest(rawParams = {}) {
           if (mode === 'enhanced') {
             const sig = scoreEntrySignal(feat, params);
             if (sig.triggered) {
-              // Rank by DNA score, then gentle MA20 slope strength
-              candidates.push({ st, bar, score: sig.score + Math.min(5, feat.ma20Slope) });
+              // Red-box v2 calm pullback ranking: favor red/calm pullback closest to MA5 without overextension
+              const rankScore = sig.score
+                + (bar.pctChg <= 0 ? 3 : 0)
+                - Math.abs(feat.distMa5)
+                - Math.max(0, feat.distMa20 - 2) * 0.5;
+              candidates.push({ st, bar, score: rankScore });
             }
           } else {
             const nearEntry = feat.distMa20 >= -4 && feat.distMa20 <= 6 && Math.abs(feat.distMa5) <= 3.5 && feat.pctChg <= 3.5;
@@ -776,13 +858,16 @@ function runPortfolioBacktest(rawParams = {}) {
         for (const cand of candidates) {
           if (positions.size >= params.maxHoldings) break;
           const targetRatio = mode === 'enhanced' ? initSlotRatio : 0.10;
+          const fillPrice = roundNum(cand.bar.close * (1 + slipRate), 3);
           const budget = Math.min(cash, equity * targetRatio);
-          const lots = Math.floor(budget / (cand.bar.close * (1 + buyFeeRate)) / 100) * 100;
+          const lots = Math.floor(budget / (fillPrice * (1 + buyFeeRate)) / 100) * 100;
           if (lots < 100) continue;
-          const amt = lots * cand.bar.close;
+          const amt = lots * fillPrice;
           const fee = amt * buyFeeRate;
+          const slipCost = Math.max(0, (fillPrice - cand.bar.close) * lots);
           cash -= (amt + fee);
           totalFee += fee;
+          totalSlippage += slipCost;
           totalBuys += 1;
           positions.set(cand.st.code, {
             stock: cand.st,
@@ -863,7 +948,9 @@ function runPortfolioBacktest(rawParams = {}) {
         payoffRatio: avgLossPct < 0 ? roundNum(avgWinPct / Math.abs(avgLossPct), 2) : 0,
         profitFactor: grossLoss > 0 ? roundNum(grossWin / grossLoss, 2) : 0,
         avgHoldDays: roundNum(avgHoldDays, 1),
-        totalFee: roundNum(totalFee, 2)
+        totalFee: roundNum(totalFee, 2),
+        totalSlippage: roundNum(totalSlippage, 2),
+        slippagePct: params.slippagePct
       },
       equityCurve,
       recentTrades: closedTrades.slice(-24).reverse()
@@ -920,11 +1007,419 @@ function runPortfolioBacktest(rawParams = {}) {
   };
 }
 
-// Daily A-share scanner + individual stock risk/signal evaluator
+// Fetch full A-share market snapshot sorted descending by today's amount (excludes ST, delisting, BSE, suspended)
+async function fetchFullAShareSnapshot(minTodayAmtYi = 1.0, forceRefresh = false) {
+  const now = Date.now();
+  const targetCutoffYi = Math.max(0.5, Number(minTodayAmtYi) || 1.0);
+  if (
+    !forceRefresh &&
+    marketSnapshotCache.rows.length > 0 &&
+    now - marketSnapshotCache.fetchedAt < SNAPSHOT_TTL_MS &&
+    marketSnapshotCache.minCutoffYi <= targetCutoffYi
+  ) {
+    return marketSnapshotCache;
+  }
+
+  const rows = [];
+  const seen = new Set();
+  let excludedSt = 0;
+  let totalSeen = 0;
+  const maxPages = 35; // Up to top 3,500 A-shares by daily turnover amount
+  const batchSize = 5;
+
+  let stopEarly = false;
+  for (let startPage = 1; startPage <= maxPages && !stopEarly; startPage += batchSize) {
+    const pageNums = [];
+    for (let p = startPage; p < startPage + batchSize && p <= maxPages; p++) {
+      pageNums.push(p);
+    }
+
+    const batchResults = await Promise.all(pageNums.map(async pn => {
+      const url = `https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page=${pn}&num=100&sort=amount&asc=0&node=hs_a`;
+      try {
+        const resp = await fetch(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!resp.ok) return [];
+        const arr = await resp.json();
+        return Array.isArray(arr) ? arr : [];
+      } catch {
+        return [];
+      }
+    }));
+
+    for (const arr of batchResults) {
+      if (!arr.length) {
+        stopEarly = true;
+        continue;
+      }
+      for (const item of arr) {
+        const code = String(item.code || '').trim();
+        const name = String(item.name || '').trim();
+        if (!code || seen.has(code)) continue;
+        seen.add(code);
+        totalSeen += 1;
+
+        const close = parseFloat(item.trade);
+        const pctChg = parseFloat(item.changepercent);
+        const amount = Number(item.amount) || 0;
+        const turnover = parseFloat(item.turnoverratio) || 0;
+        const amtYi = amount / 1e8;
+
+        if (!isStandardAShareCode(code)) continue;
+        if (isStOrExcludedName(name)) {
+          excludedSt += 1;
+          continue;
+        }
+        if (!Number.isFinite(close) || close <= 0 || amount <= 0) continue;
+
+        rows.push({
+          code,
+          name,
+          symbol: String(item.symbol || ((code.startsWith('6') ? 'sh' : 'sz') + code)),
+          close,
+          pctChg: Number.isFinite(pctChg) ? pctChg : 0,
+          amount,
+          amtYi,
+          turnover
+        });
+      }
+      const lastAmtYi = (Number(arr[arr.length - 1]?.amount) || 0) / 1e8;
+      if (arr.length < 100 || lastAmtYi < targetCutoffYi) {
+        stopEarly = true;
+      }
+    }
+  }
+
+  if (rows.length > 0) {
+    marketSnapshotCache = {
+      fetchedAt: now,
+      minCutoffYi: targetCutoffYi,
+      rows,
+      excludedSt,
+      totalSeen
+    };
+  }
+  return marketSnapshotCache;
+}
+
+// Multi-source 95-day qfq K-line fetch (in-memory 30m cache -> fresh local disk -> Eastmoney push2his -> Sina -> disk fallback)
+async function fetchRecentKlinesForScan(code, name, diskCacheMap, latestSnapDate = '') {
+  const now = Date.now();
+  const cached = scanKlineCache.get(code);
+  if (cached && now - cached.fetchedAt < KLINE_TTL_MS * 2 && cached.bars.length >= 65) {
+    return cached.bars;
+  }
+
+  // Reuse fresh local disk cache (avoids unnecessary network requests for already-synced stocks)
+  const diskSt = diskCacheMap?.get(code);
+  if (diskSt && Array.isArray(diskSt.bars) && diskSt.bars.length >= 65) {
+    const diskDate = diskSt.latestDate || diskSt.bars[diskSt.bars.length - 1]?.date || '';
+    if (latestSnapDate && diskDate >= latestSnapDate) {
+      return diskSt.bars.slice(-100);
+    }
+  }
+
+  // Source 1: Eastmoney push2his (exact qfq + exact amount + exact turnover across all A-share boards)
+  const mkt = code.startsWith('6') ? 1 : 0;
+  const emUrl = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${mkt}.${code}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=1&end=20500101&lmt=95`;
+  try {
+    const resp = await fetch(emUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(4000)
+    });
+    if (resp.ok) {
+      const json = await resp.json();
+      const klines = json?.data?.klines;
+      if (Array.isArray(klines) && klines.length >= 65) {
+        const bars = [];
+        for (let i = 0; i < klines.length; i++) {
+          const parts = klines[i].split(',');
+          if (parts.length < 7) continue;
+          const open = parseFloat(parts[1]);
+          const close = parseFloat(parts[2]);
+          const high = parseFloat(parts[3]);
+          const low = parseFloat(parts[4]);
+          const volLots = parseFloat(parts[5]);
+          const amount = parseFloat(parts[6]);
+          const pctChg = parts[8] !== undefined ? parseFloat(parts[8]) : 0;
+          const turnover = parts[10] !== undefined ? parseFloat(parts[10]) : 0;
+          if (!Number.isFinite(open) || !Number.isFinite(close) || close <= 0) continue;
+          const volShares = Math.max(0, Math.round((Number.isFinite(volLots) ? volLots : 0) * 100));
+          bars.push({
+            date: parts[0],
+            open: +open.toFixed(3),
+            high: +high.toFixed(3),
+            low: +low.toFixed(3),
+            close: +close.toFixed(3),
+            vol: volShares,
+            amount: Math.max(0, Math.round(Number.isFinite(amount) ? amount : volShares * close)),
+            pctChg: Number.isFinite(pctChg) ? +pctChg.toFixed(2) : 0,
+            turnover: Number.isFinite(turnover) ? +Math.max(0, turnover).toFixed(2) : 0
+          });
+        }
+        if (bars.length >= 65) {
+          scanKlineCache.set(code, { fetchedAt: now, bars });
+          return bars;
+        }
+      }
+    }
+  } catch {
+    // try Sina fallback
+  }
+
+  // Source 2: Sina daily K-line fallback
+  const symbol = `${code.startsWith('6') ? 'sh' : 'sz'}${code}`;
+  const sinaUrl = `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=${symbol}&scale=240&ma=no&datalen=95`;
+  try {
+    const resp = await fetch(sinaUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(4000)
+    });
+    if (resp.ok) {
+      const arr = await resp.json();
+      if (Array.isArray(arr) && arr.length >= 65) {
+        const bars = [];
+        let prevClose = null;
+        for (const row of arr) {
+          const open = parseFloat(row.open);
+          const close = parseFloat(row.close);
+          const high = parseFloat(row.high);
+          const low = parseFloat(row.low);
+          const volShares = Math.max(0, Math.round(parseFloat(row.volume) || 0));
+          if (!Number.isFinite(open) || !Number.isFinite(close) || close <= 0) continue;
+          const pctChg = prevClose ? ((close - prevClose) / prevClose) * 100 : 0;
+          bars.push({
+            date: String(row.day || '').slice(0, 10),
+            open: +open.toFixed(3),
+            high: +high.toFixed(3),
+            low: +low.toFixed(3),
+            close: +close.toFixed(3),
+            vol: volShares,
+            amount: Math.round(volShares * close),
+            pctChg: +pctChg.toFixed(2),
+            turnover: 0
+          });
+          prevClose = close;
+        }
+        if (bars.length >= 65) {
+          scanKlineCache.set(code, { fetchedAt: now, bars });
+          return bars;
+        }
+      }
+    }
+  } catch {
+    // fallback to disk cache
+  }
+
+  return diskSt?.bars || null;
+}
+
+function buildScoredScanItem(code, name, bars, params, snapRow = null) {
+  const i = bars.length - 1;
+  if (i < 60) return null;
+  const bar = bars[i];
+  const ind = computeSeriesIndicators(bars);
+  const feat = getBarFeatures(bars, ind, i);
+  if (!feat) return null;
+
+  const isSt = isStOrExcludedName(name);
+  const sig = scoreEntrySignal(feat, params);
+
+  let riskLight = 'yellow';
+  let signalLabel = '观望';
+  if (isSt) {
+    riskLight = 'red';
+    signalLabel = 'ST/退市·避开';
+  } else if (!sig.liqPass) {
+    riskLight = 'red';
+    signalLabel = `低流动性(<${params.minAvgAmtYi}亿)`;
+  } else if (sig.triggered) {
+    riskLight = 'green';
+    signalLabel = '强匹配买点';
+  } else if (feat.bullShort && feat.distMa20 >= 0 && sig.score >= 65) {
+    riskLight = 'green';
+    signalLabel = feat.distMa20 > params.maxDistMa20Pct ? '多头偏高·等回踩' : '多头关注';
+  } else if (!feat.bullShort && feat.distMa20 < -1.5) {
+    riskLight = 'red';
+    signalLabel = 'MA20下方·禁补仓';
+  } else if (feat.distMa20 < -1.5) {
+    riskLight = 'red';
+    signalLabel = '破位警戒';
+  }
+
+  const hardStop = bar.close * (1 - params.stopLossPct / 100);
+  const ma20Stop = feat.ma20 * (1 - params.ma20BreakPct / 100);
+  const stopLossPrice = roundNum(Math.min(hardStop, ma20Stop > 0 ? ma20Stop : hardStop), 2);
+  const addOnPrice = roundNum(bar.close * (1 + params.pyramidTriggerPct / 100), 2);
+  const takeProfitPrice = roundNum(bar.close * (1 + params.partialTpPct / 100), 2);
+
+  return {
+    code,
+    name,
+    date: bar.date,
+    close: bar.close,
+    pctChg: roundNum(snapRow?.pctChg ?? bar.pctChg, 2),
+    turnover: roundNum(snapRow?.turnover ?? bar.turnover, 2),
+    avgAmt20Yi: roundNum(feat.avgAmt20Yi, 2),
+    todayAmtYi: roundNum(snapRow ? snapRow.amtYi : (bar.amount || 0) / 1e8, 2),
+    avgTurn20: roundNum(feat.avgTurn20, 2),
+    liqPass: !isSt && sig.liqPass,
+    score: isSt ? 0 : sig.score,
+    triggered: !isSt && sig.triggered,
+    riskLight,
+    signalLabel,
+    ma5: roundNum(feat.ma5, 2),
+    ma10: roundNum(feat.ma10, 2),
+    ma20: roundNum(feat.ma20, 2),
+    ma60: roundNum(feat.ma60, 2),
+    distMa5: roundNum(feat.distMa5, 2),
+    distMa20: roundNum(feat.distMa20, 2),
+    ma20Slope: roundNum(feat.ma20Slope, 2),
+    volRatio: roundNum(feat.volRatio, 2),
+    pos20: roundNum(feat.pos20, 1),
+    plan: {
+      initPosPct: params.initPosPct,
+      addPosPct: params.addPosPct,
+      stopLossPrice,
+      addOnPrice,
+      takeProfitPrice
+    },
+    reasons: isSt ? ['ST/退市风险标的'] : sig.reasons
+  };
+}
+
+// Full A-share market async scanner (excludes ST/delisting & illiquid stocks, falls back cleanly to local cache if offline)
+async function runMarketScanner(rawParams = {}) {
+  const params = normalizeParams(rawParams);
+  const query = String(rawParams.query || '').trim().toUpperCase();
+  const scope = rawParams.scope === 'cache' ? 'cache' : 'market';
+  const limit = Math.round(clampNum(rawParams.limit, 5, 100, 40));
+
+  if (scope === 'cache') {
+    return { ...runDailyScanner(rawParams), source: 'local_cache' };
+  }
+
+  const diskMap = new Map();
+  for (const st of loadCachedAShareUniverse(400)) {
+    diskMap.set(st.code, st);
+  }
+
+  const minTodayCutoffYi = params.minAvgAmtYi > 0 ? Math.max(0.6, params.minAvgAmtYi * 0.65) : 0.8;
+  const snap = await fetchFullAShareSnapshot(minTodayCutoffYi, Boolean(rawParams.forceRefresh));
+
+  // Offline / network blocked on snapshot -> try direct single-stock Tencent lookup if exact 6-digit code, else local cache fallback
+  if (!snap || !snap.rows || !snap.rows.length) {
+    if (query && isStandardAShareCode(query)) {
+      const bars = await fetchRecentKlinesForScan(query, query, diskMap);
+      if (bars && bars.length >= 65) {
+        const diskHit = diskMap.get(query);
+        const item = buildScoredScanItem(query, diskHit?.name || query, bars, params, null);
+        if (item) {
+          return {
+            source: 'direct_quote',
+            latestDate: item.date,
+            scannedCount: 1,
+            filteredLowLiqCount: item.liqPass ? 0 : 1,
+            triggeredCount: item.triggered ? 1 : 0,
+            bullCount: item.riskLight === 'green' ? 1 : 0,
+            redCount: item.riskLight === 'red' ? 1 : 0,
+            marketBreadthPct: item.distMa20 >= 0 ? 100 : 0,
+            regimeWarning: false,
+            query,
+            params,
+            items: [item]
+          };
+        }
+      }
+    }
+    return { ...runDailyScanner(rawParams), source: 'local_cache_fallback' };
+  }
+
+  let targets = [];
+  if (query) {
+    targets = snap.rows.filter(r => r.code.toUpperCase().includes(query) || r.name.toUpperCase().includes(query));
+    // If user typed an exact 6-digit A-share code not in the liquid snapshot, still allow direct lookup
+    if (!targets.length && isStandardAShareCode(query)) {
+      const diskHit = diskMap.get(query);
+      targets = [{ code: query, name: diskHit?.name || query, close: 0, pctChg: 0, amount: 0, amtYi: 0, turnover: 0 }];
+    }
+    targets = targets.slice(0, 30);
+  } else {
+    // Stage 1 pre-filter across ALL liquid non-ST A-shares: keep calm/pullback daily candles for deep 90-day K-line scoring
+    const calmPool = snap.rows.filter(r =>
+      r.amtYi >= minTodayCutoffYi &&
+      r.pctChg >= -5.0 &&
+      r.pctChg <= params.maxEntryChgPct + 0.5
+    );
+    // Prioritize highest-liquidity calm pullback candidates (polite concurrency to avoid upstream rate limiting)
+    const deepLimit = Math.round(clampNum(rawParams.deepLimit, 60, 400, 180));
+    targets = calmPool.slice(0, deepLimit);
+  }
+
+  // Stage 2 concurrent K-line fetch & scoring (polite concurrency = 8)
+  const scored = [];
+  const concurrency = 8;
+  for (let idx = 0; idx < targets.length; idx += concurrency) {
+    const batch = targets.slice(idx, idx + concurrency);
+    const batchOut = await Promise.all(batch.map(async row => {
+      const bars = await fetchRecentKlinesForScan(row.code, row.name, diskMap);
+      if (!bars || bars.length < 65) return null;
+      return buildScoredScanItem(row.code, row.name, bars, params, row.amount > 0 ? row : null);
+    }));
+    for (const item of batchOut) {
+      if (item) scored.push(item);
+    }
+  }
+
+  let latestDate = '';
+  for (const x of scored) {
+    if (x.date > latestDate) latestDate = x.date;
+  }
+
+  const filteredLowLiqCount = scored.filter(x => !x.liqPass).length;
+  const outputPool = query ? scored : scored.filter(x => x.liqPass);
+
+  outputPool.sort((a, b) => {
+    if (a.triggered !== b.triggered) return a.triggered ? -1 : 1;
+    if (a.liqPass !== b.liqPass) return a.liqPass ? -1 : 1;
+    if (b.score !== a.score) return b.score - a.score;
+    const aCalm = (a.pctChg <= 0 ? 3 : 0) - Math.abs(a.distMa5);
+    const bCalm = (b.pctChg <= 0 ? 3 : 0) - Math.abs(b.distMa5);
+    return bCalm - aCalm;
+  });
+
+  const triggeredCount = scored.filter(x => x.triggered).length;
+  const bullCount = scored.filter(x => x.riskLight === 'green').length;
+  const redCount = scored.filter(x => x.riskLight === 'red').length;
+  const aboveMa20Count = scored.filter(x => x.distMa20 >= 0).length;
+  const marketBreadthPct = scored.length ? roundNum((aboveMa20Count / scored.length) * 100, 1) : 0;
+
+  return {
+    source: 'full_market',
+    latestDate,
+    marketTotalSeen: snap.totalSeen,
+    marketLiquidPool: snap.rows.length,
+    excludedStCount: snap.excludedSt,
+    scannedCount: scored.length,
+    filteredLowLiqCount,
+    triggeredCount,
+    bullCount,
+    redCount,
+    marketBreadthPct,
+    regimeWarning: params.minBreadthPct > 0 && marketBreadthPct < params.minBreadthPct,
+    query,
+    params,
+    items: outputPool.slice(0, limit)
+  };
+}
+
+// Local cached A-share scanner (synchronous fallback)
 function runDailyScanner(rawParams = {}) {
   const params = normalizeParams(rawParams);
   const query = String(rawParams.query || '').trim().toUpperCase();
-  const limit = Math.round(clampNum(rawParams.limit, 5, 100, 30));
+  const limit = Math.round(clampNum(rawParams.limit, 5, 100, 40));
   const stocks = loadCachedAShareUniverse(400);
 
   if (!stocks.length) {
@@ -932,84 +1427,32 @@ function runDailyScanner(rawParams = {}) {
   }
 
   let latestDate = '';
+  let excludedStCount = 0;
   const allScored = [];
 
   for (const st of stocks) {
-    const bars = st.bars;
-    const i = bars.length - 1;
-    if (i < 60) continue;
-    const bar = bars[i];
-    if (bar.date > latestDate) latestDate = bar.date;
-
-    const ind = computeSeriesIndicators(bars);
-    const feat = getBarFeatures(bars, ind, i);
-    if (!feat) continue;
-
-    const sig = scoreEntrySignal(feat, params);
-
-    // Risk light & actionable levels
-    let riskLight = 'yellow';
-    let signalLabel = '观望';
-    if (sig.triggered) {
-      riskLight = 'green';
-      signalLabel = '强匹配买点';
-    } else if (feat.bullShort && feat.distMa20 >= 0 && sig.score >= 65) {
-      riskLight = 'green';
-      signalLabel = feat.distMa20 > params.maxDistMa20Pct ? '多头偏高·等回踩' : '多头关注';
-    } else if (!feat.bullShort && feat.distMa20 < -1.5) {
-      riskLight = 'red';
-      signalLabel = 'MA20下方·禁补仓';
-    } else if (feat.distMa20 < -1.5) {
-      riskLight = 'red';
-      signalLabel = '破位警戒';
+    if (!query && isStOrExcludedName(st.name)) {
+      excludedStCount++;
+      continue;
     }
-
-    const hardStop = bar.close * (1 - params.stopLossPct / 100);
-    const ma20Stop = feat.ma20 * (1 - params.ma20BreakPct / 100);
-    const stopLossPrice = roundNum(Math.min(hardStop, ma20Stop > 0 ? ma20Stop : hardStop), 2);
-    const addOnPrice = roundNum(bar.close * (1 + params.pyramidTriggerPct / 100), 2);
-    const takeProfitPrice = roundNum(bar.close * (1 + params.partialTpPct / 100), 2);
-
-    allScored.push({
-      code: st.code,
-      name: st.name,
-      date: bar.date,
-      close: bar.close,
-      pctChg: roundNum(bar.pctChg, 2),
-      turnover: roundNum(bar.turnover, 2),
-      score: sig.score,
-      triggered: sig.triggered,
-      riskLight,
-      signalLabel,
-      ma5: roundNum(feat.ma5, 2),
-      ma10: roundNum(feat.ma10, 2),
-      ma20: roundNum(feat.ma20, 2),
-      ma60: roundNum(feat.ma60, 2),
-      distMa5: roundNum(feat.distMa5, 2),
-      distMa20: roundNum(feat.distMa20, 2),
-      ma20Slope: roundNum(feat.ma20Slope, 2),
-      volRatio: roundNum(feat.volRatio, 2),
-      pos20: roundNum(feat.pos20, 1),
-      plan: {
-        initPosPct: params.initPosPct,
-        addPosPct: params.addPosPct,
-        stopLossPrice,
-        addOnPrice,
-        takeProfitPrice
-      },
-      reasons: sig.reasons
-    });
+    const item = buildScoredScanItem(st.code, st.name, st.bars, params, null);
+    if (!item) continue;
+    if (item.date > latestDate) latestDate = item.date;
+    allScored.push(item);
   }
 
-  let filtered = allScored;
-  if (query) {
-    filtered = allScored.filter(x => x.code.toUpperCase().includes(query) || x.name.toUpperCase().includes(query));
-  }
+  const filteredLowLiqCount = allScored.filter(x => !x.liqPass).length;
+  const filtered = query
+    ? allScored.filter(x => x.code.toUpperCase().includes(query) || x.name.toUpperCase().includes(query))
+    : allScored.filter(x => x.liqPass);
 
   filtered.sort((a, b) => {
     if (a.triggered !== b.triggered) return a.triggered ? -1 : 1;
+    if (a.liqPass !== b.liqPass) return a.liqPass ? -1 : 1;
     if (b.score !== a.score) return b.score - a.score;
-    return Math.abs(a.distMa5) - Math.abs(b.distMa5);
+    const aCalm = (a.pctChg <= 0 ? 3 : 0) - Math.abs(a.distMa5);
+    const bCalm = (b.pctChg <= 0 ? 3 : 0) - Math.abs(b.distMa5);
+    return bCalm - aCalm;
   });
 
   const triggeredCount = allScored.filter(x => x.triggered).length;
@@ -1019,8 +1462,11 @@ function runDailyScanner(rawParams = {}) {
   const marketBreadthPct = allScored.length ? roundNum((aboveMa20Count / allScored.length) * 100, 1) : 0;
 
   return {
+    source: 'local_cache',
     latestDate,
+    excludedStCount,
     scannedCount: allScored.length,
+    filteredLowLiqCount,
     triggeredCount,
     bullCount,
     redCount,
@@ -1046,6 +1492,8 @@ function extractPersonalDna() {
   const lossSells = [];
   let bullMaxPosSum = 0, bullCount = 0;
   let bearMaxPosSum = 0, bearCount = 0;
+  const hiLiqRounds = [];
+  const loLiqRounds = [];
 
   for (const r of records) {
     const trades = Array.isArray(r.trades) ? r.trades : [];
@@ -1063,6 +1511,13 @@ function extractPersonalDna() {
     if (!st) continue;
     const ind = computeSeriesIndicators(st.bars);
     const byDate = new Map(st.bars.map((b, i) => [b.date, i]));
+    const firstBi = byDate.get(trades[0].date);
+    if (firstBi !== undefined && firstBi >= 20) {
+      const amtYi = ind.amt20[firstBi] / 1e8;
+      const item = { ret: Number(r.summary?.retPct) || 0, pnl: Number(r.summary?.pnl) || 0 };
+      if (amtYi >= DEFAULT_QUANT_PARAMS.minAvgAmtYi) hiLiqRounds.push(item);
+      else loLiqRounds.push(item);
+    }
     for (const t of trades) {
       const bi = byDate.get(t.date);
       if (bi === undefined || bi < 60) continue;
@@ -1116,6 +1571,17 @@ function extractPersonalDna() {
       bullAvgPeakPosPct: bullCount ? roundNum(bullMaxPosSum / bullCount, 1) : 0,
       bearAvgPeakPosPct: bearCount ? roundNum(bearMaxPosSum / bearCount, 1) : 0
     },
+    liquidityEdge: {
+      thresholdYi: DEFAULT_QUANT_PARAMS.minAvgAmtYi,
+      hiLiqCount: hiLiqRounds.length,
+      hiLiqWinRatePct: pct(hiLiqRounds, x => x.ret > 0),
+      hiLiqAvgRetPct: avg(hiLiqRounds, x => x.ret),
+      hiLiqNetPnl: roundNum(hiLiqRounds.reduce((a, b) => a + b.pnl, 0), 2),
+      loLiqCount: loLiqRounds.length,
+      loLiqWinRatePct: pct(loLiqRounds, x => x.ret > 0),
+      loLiqAvgRetPct: avg(loLiqRounds, x => x.ret),
+      loLiqNetPnl: roundNum(loLiqRounds.reduce((a, b) => a + b.pnl, 0), 2)
+    },
     recommendedParams: DEFAULT_QUANT_PARAMS
   };
 }
@@ -1124,6 +1590,7 @@ function extractPersonalDna() {
 function runRoundClonePk(session, step, rawParams = {}) {
   if (!session || !Array.isArray(session.allBars) || !session.allBars.length) return null;
   const endIdx = Math.min(session.allBars.length - 1, session.startIdx + Math.max(0, parseInt(step, 10) || 0));
+  const effParams = normalizeParams(rawParams);
   const enhanced = simulateSingleStock(session.allBars, {
     strategy: 'enhanced',
     market: session.market,
@@ -1131,8 +1598,17 @@ function runRoundClonePk(session, step, rawParams = {}) {
     initialCash: session.initialCash || 500000,
     startIdx: session.startIdx,
     endIdx,
-    params: rawParams
+    params: effParams
   });
+  let maxAmtYi = 0;
+  if (session.market === 'a' && effParams.minAvgAmtYi > 0) {
+    const ind = computeSeriesIndicators(session.allBars);
+    for (let i = session.startIdx; i <= endIdx; i++) {
+      const a = (ind.amt20[i] || 0) / 1e8;
+      if (a > maxAmtYi) maxAmtYi = a;
+    }
+  }
+  const skippedLowLiq = session.market === 'a' && effParams.minAvgAmtYi > 0 && enhanced.tradeCount === 0 && maxAmtYi < effParams.minAvgAmtYi;
   // Strip real dates before sending back to blind-test settle response!
   const blindTrades = enhanced.trades.map(t => ({
     step: t.step,
@@ -1151,6 +1627,10 @@ function runRoundClonePk(session, step, rawParams = {}) {
     buyCount: enhanced.buyCount,
     sellCount: enhanced.sellCount,
     totalFee: enhanced.totalFee,
+    totalSlippage: enhanced.totalSlippage,
+    slippagePct: enhanced.slippagePct,
+    minAvgAmtYi: effParams.minAvgAmtYi,
+    skippedLowLiq,
     sharesEnd: enhanced.sharesEnd,
     trades: blindTrades
   };
@@ -1242,11 +1722,15 @@ function runArchivedRoundsPk(rawParams = {}) {
 
 module.exports = {
   DEFAULT_QUANT_PARAMS,
+  getEffectiveDefaults,
   normalizeParams,
+  loadQuantConfig,
+  saveQuantConfig,
   extractPersonalDna,
   simulateSingleStock,
   runPortfolioBacktest,
   runDailyScanner,
+  runMarketScanner,
   runRoundClonePk,
   runArchivedRoundsPk
 };

@@ -7,6 +7,7 @@ const DATA_DIR = path.join(__dirname, '..', 'data');
 const PROFILE_PATH = path.join(DATA_DIR, 'profile.json');
 const ACTIVE_SESSION_PATH = path.join(DATA_DIR, 'active-session.json');
 const DELIVERY_ORDERS_PATH = path.join(DATA_DIR, 'delivery-orders.jsonl');
+const QUANT_CONFIG_PATH = path.join(DATA_DIR, 'quant-strategy.json');
 
 const DEFAULT_BASE_CAPITAL = 500000;
 
@@ -137,6 +138,7 @@ function saveActiveSession(session, clientState) {
     mode: session.mode,
     difficulty: session.difficulty,
     leverage: session.leverage || 1,
+    slippagePct: Number(session.slippagePct) || 0,
     initialCash: session.initialCash,
     stock: session.stock,
     allBars: session.allBars,
@@ -384,6 +386,7 @@ function buildDeliveryOrderRecord(session, payload = {}) {
       price,
       amount,
       fee,
+      slippage: roundNum(t.slippage, 2),
       borrowed,
       repaid,
       sharesBefore,
@@ -446,6 +449,8 @@ function buildDeliveryOrderRecord(session, payload = {}) {
       startRefPrice: roundNum(rawSummary.startRefPrice ?? startBar?.close ?? 0, 4),
       endPrice: roundNum(rawSummary.endPrice ?? endBar?.close ?? 0, 4),
       totalFee: roundNum(rawSummary.totalFee, 2),
+      totalSlippage: roundNum(rawSummary.totalSlippage, 2),
+      slippagePct: roundNum(rawSummary.slippagePct ?? session?.slippagePct ?? 0, 2),
       totalInterest: roundNum(rawSummary.totalInterest, 2),
       liquidated: !!rawSummary.liquidated,
       tradeCount: enrichedTrades.length,
@@ -568,6 +573,18 @@ function exportDeliveryOrdersCsv(records) {
   return '\uFEFF' + rows.join('\r\n');
 }
 
+function loadQuantConfig() {
+  const data = safeReadJson(QUANT_CONFIG_PATH, null);
+  return data && typeof data === 'object' ? data : null;
+}
+
+function saveQuantConfig(config) {
+  if (!config || typeof config !== 'object') return null;
+  const payload = { ...config, updatedAt: Date.now() };
+  safeWriteJson(QUANT_CONFIG_PATH, payload);
+  return payload;
+}
+
 module.exports = {
   loadProfile,
   saveProfile,
@@ -578,5 +595,7 @@ module.exports = {
   loadDeliveryOrders,
   buildDeliveryOrderRecord,
   appendDeliveryOrder,
-  exportDeliveryOrdersCsv
+  exportDeliveryOrdersCsv,
+  loadQuantConfig,
+  saveQuantConfig
 };

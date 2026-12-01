@@ -32,9 +32,12 @@ const {
 } = require('./src/storage');
 
 const {
+  getEffectiveDefaults,
+  normalizeParams,
+  saveQuantConfig,
   extractPersonalDna,
   runPortfolioBacktest,
-  runDailyScanner,
+  runMarketScanner,
   runRoundClonePk,
   runArchivedRoundsPk
 } = require('./src/quantEngine');
@@ -268,7 +271,20 @@ async function handleApi(req, res, urlObj) {
     return res.end(csv);
   }
 
-  // GET /api/quant/dna — dynamically extract user's personal quantitative DNA from archived delivery orders
+  // GET /api/quant/config — load local strategy parameters (stored only in local data/quant-strategy.json)
+  if (req.method === 'GET' && pathname === '/api/quant/config') {
+    return sendJson(res, 200, getEffectiveDefaults());
+  }
+
+  // PUT /api/quant/config — save personal strategy parameters strictly locally
+  if (req.method === 'PUT' && pathname === '/api/quant/config') {
+    const body = await readBody(req);
+    const normalized = normalizeParams(body || {});
+    const saved = saveQuantConfig(normalized);
+    return sendJson(res, 200, saved || normalized);
+  }
+
+  // GET /api/quant/dna — dynamically extract personal quantitative DNA from local delivery orders
   if (req.method === 'GET' && pathname === '/api/quant/dna') {
     return sendJson(res, 200, extractPersonalDna());
   }
@@ -281,20 +297,22 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, result);
   }
 
-  // GET /api/quant/scan?query=&limit=30... — scan cached A-shares against user's Buy DNA & risk rules
+  // GET /api/quant/scan?scope=market|cache&query=&limit=40... — full A-share market scanner (excludes ST & illiquid)
   if (req.method === 'GET' && pathname === '/api/quant/scan') {
     const params = {
+      scope: urlObj.searchParams.get('scope') === 'cache' ? 'cache' : 'market',
       query: urlObj.searchParams.get('query') || '',
-      limit: urlObj.searchParams.get('limit') || '30'
+      limit: urlObj.searchParams.get('limit') || '40',
+      forceRefresh: urlObj.searchParams.get('refresh') === '1'
     };
-    const numKeys = ['minMa20SlopePct', 'maxDistMa20Pct', 'pullbackTolPct', 'maxEntryChgPct', 'maxVolRatio', 'initPosPct', 'addPosPct', 'pyramidTriggerPct', 'stopLossPct', 'ma20BreakPct', 'partialTpPct', 'minBreadthPct'];
+    const numKeys = ['minAvgAmtYi', 'minMa20SlopePct', 'maxDistMa20Pct', 'pullbackTolPct', 'maxEntryChgPct', 'maxVolRatio', 'initPosPct', 'addPosPct', 'pyramidTriggerPct', 'stopLossPct', 'ma20BreakPct', 'partialTpPct', 'minBreadthPct', 'slippagePct'];
     for (const k of numKeys) {
       const v = urlObj.searchParams.get(k);
       if (v !== null && v !== '') params[k] = Number(v);
     }
     const reqMa60 = urlObj.searchParams.get('requireMa60');
     if (reqMa60 !== null) params.requireMa60 = reqMa60 !== 'false' && reqMa60 !== '0';
-    const result = runDailyScanner(params);
+    const result = await runMarketScanner(params);
     if (result.error) return sendJson(res, 400, result);
     return sendJson(res, 200, result);
   }
@@ -331,6 +349,7 @@ async function handleApi(req, res, urlObj) {
       mode: session.mode,
       difficulty: session.difficulty,
       leverage: session.leverage || 1,
+      slippagePct: Number(session.slippagePct) || 0,
       initialCash: session.initialCash,
       limitPct: session.stock.limitPct,
       startIdx: session.startIdx,
@@ -367,6 +386,8 @@ async function handleApi(req, res, urlObj) {
     const difficulty = ['full', 'basic', 'off'].includes(body.difficulty) ? body.difficulty : 'full';
     const rawLev = Number(body.leverage);
     const leverage = [1, 1.5, 2, 2.25].includes(rawLev) ? rawLev : 1;
+    const rawSlip = Number(body.slippagePct);
+    const slippagePct = Number.isFinite(rawSlip) ? Math.max(0, Math.min(1.5, rawSlip)) : 0;
     const initialCash = Math.max(10000, Number(body.initialCash) || 500000);
     const prevSession = body.prevLevelId ? SESSIONS.get(body.prevLevelId) : null;
     const excludeCode = prevSession?.stock?.code || null;
@@ -386,6 +407,7 @@ async function handleApi(req, res, urlObj) {
       mode,
       difficulty,
       leverage,
+      slippagePct,
       initialCash,
       stock: level.stock,
       allBars: level.bars, // pre-context + playable + future
@@ -410,6 +432,7 @@ async function handleApi(req, res, urlObj) {
       lockedOnStep: -1,
       costPrice: 0,
       totalFee: 0,
+      totalSlippage: 0,
       trades: [],
       drawings: [],
       marginDebt: 0,
@@ -426,6 +449,7 @@ async function handleApi(req, res, urlObj) {
       mode,
       difficulty,
       leverage,
+      slippagePct,
       initialCash,
       limitPct: session.stock.limitPct,
       startIdx: session.startIdx,
@@ -506,7 +530,7 @@ async function handleApi(req, res, urlObj) {
       reviewBars[settleOffset].close = playedSlice[playedSlice.length - 1].close;
     }
 
-    const quantClone = runRoundClonePk(session, step);
+    const quantClone = runRoundClonePk(session, step, { slippagePct: Number(session.slippagePct) || 0 });
 
     return sendJson(res, 200, {
       shape,
