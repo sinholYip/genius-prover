@@ -31,6 +31,14 @@ const {
   exportDeliveryOrdersCsv
 } = require('./src/storage');
 
+const {
+  extractPersonalDna,
+  runPortfolioBacktest,
+  runDailyScanner,
+  runRoundClonePk,
+  runArchivedRoundsPk
+} = require('./src/quantEngine');
+
 const PORT = Number(process.env.PORT) || 3456;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -260,6 +268,43 @@ async function handleApi(req, res, urlObj) {
     return res.end(csv);
   }
 
+  // GET /api/quant/dna — dynamically extract user's personal quantitative DNA from archived delivery orders
+  if (req.method === 'GET' && pathname === '/api/quant/dna') {
+    return sendJson(res, 200, extractPersonalDna());
+  }
+
+  // POST /api/quant/backtest — run multi-stock portfolio backtest on local cached A-shares
+  if (req.method === 'POST' && pathname === '/api/quant/backtest') {
+    const body = await readBody(req);
+    const result = runPortfolioBacktest(body || {});
+    if (result.error) return sendJson(res, 400, result);
+    return sendJson(res, 200, result);
+  }
+
+  // GET /api/quant/scan?query=&limit=30... — scan cached A-shares against user's Buy DNA & risk rules
+  if (req.method === 'GET' && pathname === '/api/quant/scan') {
+    const params = {
+      query: urlObj.searchParams.get('query') || '',
+      limit: urlObj.searchParams.get('limit') || '30'
+    };
+    const numKeys = ['minMa20SlopePct', 'maxDistMa20Pct', 'pullbackTolPct', 'maxEntryChgPct', 'maxVolRatio', 'initPosPct', 'addPosPct', 'pyramidTriggerPct', 'stopLossPct', 'ma20BreakPct', 'partialTpPct', 'minBreadthPct'];
+    for (const k of numKeys) {
+      const v = urlObj.searchParams.get(k);
+      if (v !== null && v !== '') params[k] = Number(v);
+    }
+    const reqMa60 = urlObj.searchParams.get('requireMa60');
+    if (reqMa60 !== null) params.requireMa60 = reqMa60 !== 'false' && reqMa60 !== '0';
+    const result = runDailyScanner(params);
+    if (result.error) return sendJson(res, 400, result);
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/quant/pk — replay archived delivery orders head-to-head against Quant Clone
+  if (req.method === 'POST' && pathname === '/api/quant/pk') {
+    const body = await readBody(req);
+    return sendJson(res, 200, runArchivedRoundsPk(body || {}));
+  }
+
   // GET /api/session/active — resume in-progress round seamlessly on reload / new tab
   if (req.method === 'GET' && pathname === '/api/session/active') {
     const saved = loadActiveSession();
@@ -461,12 +506,15 @@ async function handleApi(req, res, urlObj) {
       reviewBars[settleOffset].close = playedSlice[playedSlice.length - 1].close;
     }
 
+    const quantClone = runRoundClonePk(session, step);
+
     return sendJson(res, 200, {
       shape,
       reviewBars: stripDates(reviewBars),
       reviewPlayStartOffset: session.startIdx - reviewStart,
       reviewSettleOffset: settleOffset,
-      futureBarCount: Math.max(0, reviewEnd - 1 - endIdx)
+      futureBarCount: Math.max(0, reviewEnd - 1 - endIdx),
+      quantClone
     });
   }
 

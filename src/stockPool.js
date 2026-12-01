@@ -173,5 +173,6 @@ function getMarketPool(market) {
 module.exports = {
   getPoolStats,
   getMarketPool,
-  expandPoolFromEastmoney
+  expandPoolFromEastmoney,
+  inferLimitPct
 };

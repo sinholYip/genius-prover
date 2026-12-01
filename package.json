@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "sync": "node scripts/sync-ashare.js",
+    "scan": "node scripts/quant-cli.js scan",
+    "backtest": "node scripts/quant-cli.js backtest",
     "build:apk": "node scripts/build-apk.js"
   },
   "engines": {

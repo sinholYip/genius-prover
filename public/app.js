@@ -1178,6 +1178,53 @@
         </div>
       `;
 
+      // 3b. Quant Clone Head-to-Head PK (zero blind-test spoiler)
+      const qpkEl = $('review-quant-pk');
+      if (qpkEl) {
+        const qc = data.quantClone;
+        if (qc && typeof qc.retPct === 'number') {
+          const cSign = qc.retPct >= 0 ? '+' : '';
+          const userBeatClone = retPct >= qc.retPct;
+          const tradeLines = Array.isArray(qc.trades) && qc.trades.length
+            ? qc.trades.map(t => {
+              const sTxt = t.side === 'buy' ? '买' : '卖';
+              const rTxt = t.realizedPnlPct !== null && t.realizedPnlPct !== undefined
+                ? ` [${t.realizedPnlPct >= 0 ? '+' : ''}${Number(t.realizedPnlPct).toFixed(1)}%]`
+                : '';
+              return `第${(t.step || 0) + 1}日 ${sTxt}@${window.KlineChart.fmtPrice(t.price)} (${escHtml(t.reason || '')}${rTxt})`;
+            }).join(' · ')
+            : '本关未触发多头回踩买点，量化克隆全程空仓观望。';
+          qpkEl.innerHTML = `
+            <div class="rpk-head">
+              <span>量化克隆同台 PK（你的DNA + 风控）</span>
+              <button type="button" class="archive-inline-btn" id="btn-rpk-open-lab">打开实验室</button>
+            </div>
+            <div class="rpk-grid num">
+              <div class="rpk-cell">
+                <div class="rpk-k">你的手工</div>
+                <div class="rpk-v ${retPct >= 0 ? 'up' : 'down'}">${uSign}${retPct.toFixed(2)}%</div>
+              </div>
+              <div class="rpk-cell">
+                <div class="rpk-k">量化克隆 (${qc.buyCount}买/${qc.sellCount}卖)</div>
+                <div class="rpk-v ${qc.retPct >= 0 ? 'up' : 'down'}">${cSign}${qc.retPct.toFixed(2)}%</div>
+              </div>
+              <div class="rpk-cell">
+                <div class="rpk-k">克隆最大回撤</div>
+                <div class="rpk-v">-${Number(qc.maxDrawdownPct || 0).toFixed(2)}%</div>
+              </div>
+            </div>
+            <div style="margin-bottom:4px;font-weight:600;color:${userBeatClone ? '#00d2ff' : '#ffd000'}">
+              ${userBeatClone ? '🏆 本关你的手工执行跑赢了量化克隆！' : `🤖 量化克隆本关领先 ${(qc.retPct - retPct).toFixed(2)}%，可对照下方买卖节奏复盘`}
+            </div>
+            <div class="rpk-trades num">${tradeLines}</div>
+          `;
+          qpkEl.classList.remove('hidden');
+          $('btn-rpk-open-lab')?.addEventListener('click', () => openQuantModal('pk'));
+        } else {
+          qpkEl.classList.add('hidden');
+        }
+      }
+
       // 4. MA20 trend execution review
       const buys = state.trades.filter(t => t.side === 'buy');
       const sells = state.trades.filter(t => t.side === 'sell');
@@ -1748,6 +1795,467 @@
     }
   }
 
+  // ---------- Personal Quant Lab (Backtest / Daily Scanner / DNA & PK) ----------
+  let activeQuantTab = 'backtest';
+  let lastQuantCurves = null;
+
+  function getQuantParamsFromUI() {
+    return {
+      lookback: $('qp-lookback')?.value || '2y',
+      maxHoldings: Number($('qp-max-hold')?.value) || 4,
+      initPosPct: Number($('qp-init-pos')?.value) || 20,
+      addPosPct: Number($('qp-add-pos')?.value) ?? 30,
+      stopLossPct: Number($('qp-stop-loss')?.value) || 9.5,
+      ma20BreakPct: Number($('qp-ma20-break')?.value) ?? 5.5,
+      trailActivatePct: Number($('qp-trail-act')?.value) || 18,
+      minBreadthPct: Number($('qp-breadth')?.value) || 0,
+      requireMa60: $('qp-ma60') ? $('qp-ma60').checked : true
+    };
+  }
+
+  function drawQuantCurves(canvas, curves) {
+    if (!canvas || !curves || !Array.isArray(curves.dates) || !curves.dates.length) return;
+    lastQuantCurves = curves;
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(320, Math.round(rect.width || 880));
+    const h = Math.max(160, Math.round(rect.height || 200));
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const bg = isLight ? '#ffffff' : '#0f1115';
+    const gridCol = isLight ? '#e6e8ec' : '#22262f';
+    const textCol = isLight ? '#555c68' : '#8c94a3';
+
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const seriesList = [
+      { data: curves.benchmark || [], color: '#9aa0a6', width: 1.3, dash: [3, 3] },
+      { data: curves.baseline || [], color: '#00d2ff', width: 1.5, dash: [6, 4] },
+      { data: curves.enhanced || [], color: '#ff5252', width: 2.1, dash: [] }
+    ];
+
+    let minV = 0;
+    let maxV = 0;
+    for (const s of seriesList) {
+      for (const v of s.data) {
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+    }
+    const padSpan = Math.max(5, (maxV - minV) * 0.12);
+    minV -= padSpan;
+    maxV += padSpan;
+
+    const padL = 48;
+    const padR = 54;
+    const padT = 14;
+    const padB = 22;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const n = curves.dates.length;
+
+    const toX = idx => padL + (n > 1 ? (idx / (n - 1)) * plotW : 0);
+    const toY = val => padT + ((maxV - val) / (maxV - minV || 1)) * plotH;
+
+    // Horizontal grid
+    ctx.font = '10.5px Consolas, monospace';
+    ctx.fillStyle = textCol;
+    ctx.strokeStyle = gridCol;
+    ctx.lineWidth = 1;
+    for (let g = 0; g <= 4; g++) {
+      const val = minV + ((maxV - minV) * g) / 4;
+      const y = Math.round(toY(val)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.textAlign = 'right';
+      ctx.fillText(`${val >= 0 ? '+' : ''}${val.toFixed(0)}%`, padL - 6, y + 3.5);
+    }
+
+    // Zero baseline
+    const zeroY = Math.round(toY(0)) + 0.5;
+    ctx.strokeStyle = isLight ? '#c0c6d0' : '#3a404d';
+    ctx.beginPath();
+    ctx.moveTo(padL, zeroY);
+    ctx.lineTo(w - padR, zeroY);
+    ctx.stroke();
+
+    // X-axis date ticks
+    ctx.fillStyle = textCol;
+    ctx.textAlign = 'center';
+    const tickCount = Math.min(5, n);
+    for (let t = 0; t < tickCount; t++) {
+      const idx = Math.round((t * (n - 1)) / Math.max(1, tickCount - 1));
+      const x = toX(idx);
+      ctx.fillText(String(curves.dates[idx] || '').slice(0, 10), x, h - 6);
+    }
+
+    // Draw curves
+    for (const s of seriesList) {
+      if (!s.data.length) continue;
+      ctx.save();
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width;
+      ctx.setLineDash(s.dash);
+      ctx.beginPath();
+      for (let i = 0; i < s.data.length; i++) {
+        const x = toX(i);
+        const y = toY(s.data[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      const lastVal = s.data[s.data.length - 1];
+      const ly = Math.max(padT + 8, Math.min(h - padB - 4, toY(lastVal)));
+      ctx.fillStyle = s.color;
+      ctx.textAlign = 'left';
+      ctx.fillText(`${lastVal >= 0 ? '+' : ''}${lastVal.toFixed(1)}%`, w - padR + 5, ly + 3.5);
+    }
+  }
+
+  async function runQuantBacktestUI() {
+    const metaEl = $('qbt-meta');
+    const sumEl = $('qbt-summary');
+    const tradesEl = $('qbt-trades');
+    if (metaEl) metaEl.textContent = '正在本地缓存 A 股库上运行多股组合回测...';
+    try {
+      const params = getQuantParamsFromUI();
+      const r = await fetch('/api/quant/backtest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params)
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || '回测失败');
+
+      const e = data.enhanced;
+      const b = data.baseline;
+      if (metaEl) {
+        metaEl.textContent = `区间：${data.startDate} ~ ${data.endDate}（${data.tradingDays} 个交易日 · ${data.universeCount} 只真实 A 股 · 初始 100 万 · 最大持股 ${params.maxHoldings} 只）`;
+      }
+
+      const fmtPct = v => `${v >= 0 ? '+' : ''}${Number(v || 0).toFixed(2)}%`;
+      const clsPct = v => (v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
+
+      if (sumEl) {
+        sumEl.innerHTML = `
+          <div class="qcmp-card qcmp-primary">
+            <div class="qcmp-title"><span>进化量化策略（你的DNA+风控）</span><span class="num ${clsPct(e.totalRetPct)}">${fmtPct(e.totalRetPct)}</span></div>
+            <div class="qcmp-rows num">
+              <div>年化收益：<strong class="${clsPct(e.annualRetPct)}">${fmtPct(e.annualRetPct)}</strong></div>
+              <div>最大回撤：<strong class="down">-${e.maxDrawdownPct.toFixed(2)}%</strong></div>
+              <div>夏普比率：<strong>${e.sharpe.toFixed(2)}</strong></div>
+              <div>胜率/盈亏比：<strong>${e.winRatePct}% / ${e.payoffRatio}</strong></div>
+              <div>盈亏因子：<strong>${e.profitFactor}</strong></div>
+              <div>平仓/均持：<strong>${e.closedCount} 笔 / ${e.avgHoldDays}日</strong></div>
+              <div>净盈亏：<strong class="${clsPct(e.netPnl)}">${e.netPnl >= 0 ? '+' : ''}${fmtMoney(e.netPnl)}</strong></div>
+              <div>累计手续费：<strong>${fmtMoney(e.totalFee)}</strong></div>
+            </div>
+          </div>
+          <div class="qcmp-card">
+            <div class="qcmp-title"><span>原习惯对照（固定轻仓+左侧补仓）</span><span class="num ${clsPct(b.totalRetPct)}">${fmtPct(b.totalRetPct)}</span></div>
+            <div class="qcmp-rows num">
+              <div>年化收益：<strong class="${clsPct(b.annualRetPct)}">${fmtPct(b.annualRetPct)}</strong></div>
+              <div>最大回撤：<strong class="down">-${b.maxDrawdownPct.toFixed(2)}%</strong></div>
+              <div>夏普比率：<strong>${b.sharpe.toFixed(2)}</strong></div>
+              <div>胜率/盈亏比：<strong>${b.winRatePct}% / ${b.payoffRatio}</strong></div>
+              <div>盈亏因子：<strong>${b.profitFactor}</strong></div>
+              <div>平仓/均持：<strong>${b.closedCount} 笔 / ${b.avgHoldDays}日</strong></div>
+              <div>净盈亏：<strong class="${clsPct(b.netPnl)}">${b.netPnl >= 0 ? '+' : ''}${fmtMoney(b.netPnl)}</strong></div>
+              <div>累计手续费：<strong>${fmtMoney(b.totalFee)}</strong></div>
+            </div>
+          </div>
+          <div class="qcmp-card">
+            <div class="qcmp-title"><span>等权持股基准（同期全池）</span><span class="num ${clsPct(data.benchmarkRetPct)}">${fmtPct(data.benchmarkRetPct)}</span></div>
+            <div class="qcmp-rows num">
+              <div>策略超额 Alpha：<strong class="${clsPct(e.totalRetPct - data.benchmarkRetPct)}">${fmtPct(e.totalRetPct - data.benchmarkRetPct)}</strong></div>
+              <div>最大回撤区间：<strong>${escHtml(e.maxDdWindow || '-')}</strong></div>
+              <div>期末净值：<strong>${fmtMoney(e.finalEquity)}</strong></div>
+              <div>期末持仓：<strong>${e.openCount} 只</strong></div>
+            </div>
+          </div>
+        `;
+      }
+
+      requestAnimationFrame(() => drawQuantCurves($('quant-bt-canvas'), data.curves));
+
+      if (tradesEl) {
+        const rows = Array.isArray(data.recentTrades) ? data.recentTrades : [];
+        if (!rows.length) {
+          tradesEl.innerHTML = '<div class="archive-empty" style="padding:14px;">当前参数条件下暂无平仓记录，可适当放宽参数重试。</div>';
+        } else {
+          tradesEl.innerHTML = `
+            <table class="archive-table">
+              <thead>
+                <tr>
+                  <th>标的</th>
+                  <th>买入日</th>
+                  <th>卖出日</th>
+                  <th>持股</th>
+                  <th>买入均价</th>
+                  <th>卖出价</th>
+                  <th>股数</th>
+                  <th>实现盈亏</th>
+                  <th>盈亏%</th>
+                  <th>出场原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.map(t => `
+                  <tr>
+                    <td>${escHtml(t.code)} ${escHtml(t.name)}</td>
+                    <td class="num">${escHtml(t.openDate)}</td>
+                    <td class="num">${escHtml(t.closeDate)}</td>
+                    <td class="num">${t.holdingDays}日</td>
+                    <td class="num">${window.KlineChart.fmtPrice(t.buyPrice)}</td>
+                    <td class="num">${window.KlineChart.fmtPrice(t.sellPrice)}</td>
+                    <td class="num">${t.shares}</td>
+                    <td class="num ${clsPct(t.pnl)}">${t.pnl >= 0 ? '+' : ''}${fmtMoney(t.pnl)}</td>
+                    <td class="num ${clsPct(t.pnlPct)}">${t.pnlPct >= 0 ? '+' : ''}${Number(t.pnlPct).toFixed(2)}%</td>
+                    <td>${escHtml(t.reason)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+        }
+      }
+    } catch (err) {
+      if (metaEl) metaEl.textContent = `回测出错：${err.message}`;
+    }
+  }
+
+  async function runQuantScanUI() {
+    const metaEl = $('qscan-meta');
+    const tblEl = $('qscan-table');
+    if (tblEl) tblEl.innerHTML = '<div class="archive-empty">正在按你的 DNA 扫描全缓存 A 股池...</div>';
+    try {
+      const params = getQuantParamsFromUI();
+      const q = ($('qscan-query')?.value || '').trim();
+      const qs = new URLSearchParams({
+        query: q,
+        limit: '40',
+        initPosPct: String(params.initPosPct),
+        addPosPct: String(params.addPosPct),
+        stopLossPct: String(params.stopLossPct),
+        ma20BreakPct: String(params.ma20BreakPct),
+        minBreadthPct: String(params.minBreadthPct),
+        requireMa60: params.requireMa60 ? '1' : '0'
+      });
+      const r = await fetch(`/api/quant/scan?${qs.toString()}`);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || '扫描失败');
+
+      if (metaEl) {
+        const warn = data.regimeWarning ? ' · ⚠️ 市场广度偏弱建议轻仓/空仓' : '';
+        metaEl.textContent = `截止 ${data.latestDate} · 共扫 ${data.scannedCount} 只 · 强匹配买点 ${data.triggeredCount} 只 · 站上MA20广度 ${data.marketBreadthPct}%${warn}`;
+      }
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (!items.length) {
+        tblEl.innerHTML = '<div class="archive-empty">未找到匹配的标的（可清空搜索框查看全池排序）。</div>';
+        return;
+      }
+
+      tblEl.innerHTML = `
+        <table class="archive-table">
+          <thead>
+            <tr>
+              <th>风控灯 / 信号</th>
+              <th>标的</th>
+              <th>DNA分</th>
+              <th>现价 / 涨跌</th>
+              <th>距MA5 / MA20</th>
+              <th>量比</th>
+              <th>建议首仓/加仓</th>
+              <th>硬止损价</th>
+              <th>加仓触发价</th>
+              <th>止盈参考</th>
+              <th>命中特征</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map(x => {
+              const chgCls = x.pctChg > 0 ? 'up' : x.pctChg < 0 ? 'down' : 'flat';
+              const lightCls = x.riskLight === 'green' ? 'qlight-green' : x.riskLight === 'red' ? 'qlight-red' : 'qlight-yellow';
+              const scoreCls = x.score >= 85 ? 'qscore-pill qscore-hi' : 'qscore-pill';
+              return `
+                <tr>
+                  <td><span class="qlight ${lightCls}"><i class="qlight-dot"></i>${escHtml(x.signalLabel)}</span></td>
+                  <td><strong>${escHtml(x.code)}</strong> ${escHtml(x.name)}</td>
+                  <td class="num"><span class="${scoreCls}">${x.score}</span></td>
+                  <td class="num">${window.KlineChart.fmtPrice(x.close)} <span class="${chgCls}">(${x.pctChg >= 0 ? '+' : ''}${x.pctChg.toFixed(2)}%)</span></td>
+                  <td class="num">${x.distMa5 >= 0 ? '+' : ''}${x.distMa5.toFixed(1)}% / ${x.distMa20 >= 0 ? '+' : ''}${x.distMa20.toFixed(1)}%</td>
+                  <td class="num">${x.volRatio.toFixed(2)}x</td>
+                  <td class="num">${x.plan.initPosPct}% + ${x.plan.addPosPct}%</td>
+                  <td class="num down">${window.KlineChart.fmtPrice(x.plan.stopLossPrice)}</td>
+                  <td class="num up">${window.KlineChart.fmtPrice(x.plan.addOnPrice)}</td>
+                  <td class="num">${window.KlineChart.fmtPrice(x.plan.takeProfitPrice)}</td>
+                  <td style="text-align:left;color:var(--text-dim);">${escHtml((x.reasons || []).join(' · ') || '空头/破位')}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      `;
+    } catch (err) {
+      if (tblEl) tblEl.innerHTML = `<div class="archive-empty">扫描出错：${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runQuantPkUI() {
+    const dnaEl = $('qpk-dna');
+    const sumEl = $('qpk-summary');
+    const tblEl = $('qpk-table');
+    if (tblEl) tblEl.innerHTML = '<div class="archive-empty">正在对已归档交割单执行量化克隆逐关 PK...</div>';
+    try {
+      const params = getQuantParamsFromUI();
+      const [dnaResp, pkResp] = await Promise.all([
+        fetch('/api/quant/dna'),
+        fetch('/api/quant/pk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params)
+        })
+      ]);
+      const dna = await dnaResp.json();
+      const pk = await pkResp.json();
+
+      if (dnaEl && dna) {
+        const wb = dna.winBuyProfile || {};
+        const lb = dna.lossBuyProfile || {};
+        const sp = dna.sellProfile || {};
+        const pa = dna.positionAsymmetry || {};
+        dnaEl.innerHTML = `
+          <div class="qdna-card num">
+            <div class="qdna-k">盈利关买点 DNA（${wb.count || 0} 笔）</div>
+            <div>MA5&gt;MA20：<strong>${wb.ma5GtMa20Pct || 0}%</strong> · MA20&gt;MA60：<strong>${wb.ma20GtMa60Pct || 0}%</strong></div>
+            <div>均距 MA5：<strong>${wb.avgDistMa5Pct >= 0 ? '+' : ''}${wb.avgDistMa5Pct || 0}%</strong> · 均量比：<strong>${wb.avgVolRatio || 0}x</strong></div>
+            <div>买入当日均涨跌：<strong>${wb.avgDayChgPct >= 0 ? '+' : ''}${wb.avgDayChgPct || 0}%</strong></div>
+          </div>
+          <div class="qdna-card num">
+            <div class="qdna-k">亏损关买点警示（${lb.count || 0} 笔）</div>
+            <div>MA5&gt;MA20：<strong>${lb.ma5GtMa20Pct || 0}%</strong> · MA20&gt;MA60：<strong>${lb.ma20GtMa60Pct || 0}%</strong></div>
+            <div>均距 MA20：<strong class="down">${lb.avgDistMa20Pct || 0}%</strong> · 均距 MA60：<strong class="down">${lb.avgDistMa60Pct || 0}%</strong></div>
+          </div>
+          <div class="qdna-card num">
+            <div class="qdna-k">卖出特征（${sp.winCount || 0}盈 / ${sp.lossCount || 0}亏）</div>
+            <div>盈利卖均赚：<strong class="up">+${sp.avgWinPct || 0}%</strong>（均持 ${sp.avgWinHoldDays || 0}日）</div>
+            <div>止损卖均亏：<strong class="down">${sp.avgLossPct || 0}%</strong>（均距MA20 ${sp.avgLossDistMa20Pct || 0}%）</div>
+          </div>
+          <div class="qdna-card num">
+            <div class="qdna-k">仓位结构监测</div>
+            <div>主升浪平均峰值仓位：<strong>${pa.bullAvgPeakPosPct || 0}%</strong></div>
+            <div>单边下跌平均峰值仓位：<strong class="down">${pa.bearAvgPeakPosPct || 0}%</strong></div>
+            <div>目标：主升浪加仓至 40%+，下跌禁补仓</div>
+          </div>
+        `;
+      }
+
+      const s = pk?.summary || {};
+      const fmtPct = v => `${v >= 0 ? '+' : ''}${Number(v || 0).toFixed(2)}%`;
+      const clsPct = v => (v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
+      if (sumEl) {
+        sumEl.innerHTML = `
+          <div class="qcmp-card">
+            <div class="qcmp-title"><span>本人手工实操（${pk.activeCount || 0} 关）</span><span class="num ${clsPct(s.userAvgRetPct)}">均 ${fmtPct(s.userAvgRetPct)}</span></div>
+            <div class="qcmp-rows num">
+              <div>回合胜率：<strong>${s.userWinRatePct || 0}%</strong></div>
+              <div>最差单关：<strong class="down">${fmtPct(s.userWorstPct)}</strong></div>
+            </div>
+          </div>
+          <div class="qcmp-card qcmp-primary">
+            <div class="qcmp-title"><span>量化克隆（当前参数）</span><span class="num ${clsPct(s.cloneAvgRetPct)}">均 ${fmtPct(s.cloneAvgRetPct)}</span></div>
+            <div class="qcmp-rows num">
+              <div>回合胜率：<strong>${s.cloneWinRatePct || 0}%</strong></div>
+              <div>最差单关：<strong class="down">${fmtPct(s.cloneWorstPct)}</strong></div>
+              <div>跑赢本人：<strong>${s.cloneBeatUserCount || 0} / ${pk.activeCount || 0} 关</strong></div>
+              <div>场均差值：<strong class="${clsPct((s.cloneAvgRetPct || 0) - (s.userAvgRetPct || 0))}">${fmtPct((s.cloneAvgRetPct || 0) - (s.userAvgRetPct || 0))}</strong></div>
+            </div>
+          </div>
+          <div class="qcmp-card">
+            <div class="qcmp-title"><span>同期标的躺平均值</span><span class="num ${clsPct(s.holdAvgRetPct)}">均 ${fmtPct(s.holdAvgRetPct)}</span></div>
+            <div class="qcmp-rows num">
+              <div>已匹配归档：<strong>${pk.totalMatched || 0} 关</strong></div>
+              <div>实战关数：<strong>${pk.activeCount || 0} 关</strong></div>
+            </div>
+          </div>
+        `;
+      }
+
+      const rows = Array.isArray(pk?.rows) ? pk.rows : [];
+      if (!rows.length) {
+        tblEl.innerHTML = '<div class="archive-empty">暂无可匹配的归档交割单。</div>';
+        return;
+      }
+
+      tblEl.innerHTML = `
+        <table class="archive-table">
+          <thead>
+            <tr>
+              <th>结算时间</th>
+              <th>标的</th>
+              <th>行情形态</th>
+              <th>本人收益</th>
+              <th>量化克隆</th>
+              <th>克隆回撤</th>
+              <th>克隆-本人</th>
+              <th>躺平基准</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(r => `
+              <tr>
+                <td class="num">${escHtml(r.settledTime || '')}</td>
+                <td>${escHtml(r.code)} ${escHtml(r.name)}</td>
+                <td>${escHtml(r.shape)}</td>
+                <td class="num ${clsPct(r.userRetPct)}">${fmtPct(r.userRetPct)} (${r.userTrades}笔)</td>
+                <td class="num ${clsPct(r.cloneRetPct)}">${fmtPct(r.cloneRetPct)} (${r.cloneTrades}笔)</td>
+                <td class="num down">-${Number(r.cloneMaxDdPct || 0).toFixed(2)}%</td>
+                <td class="num ${clsPct(r.diffPct)}">${fmtPct(r.diffPct)}</td>
+                <td class="num ${clsPct(r.holdRetPct)}">${fmtPct(r.holdRetPct)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+    } catch (err) {
+      if (tblEl) tblEl.innerHTML = `<div class="archive-empty">PK 加载失败：${escHtml(err.message)}</div>`;
+    }
+  }
+
+  function switchQuantTab(tab) {
+    activeQuantTab = ['backtest', 'scan', 'pk'].includes(tab) ? tab : 'backtest';
+    document.querySelectorAll('.quant-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.qtab === activeQuantTab);
+    });
+    ['backtest', 'scan', 'pk'].forEach(t => {
+      $(`qpanel-${t}`)?.classList.toggle('hidden', t !== activeQuantTab);
+    });
+    if (activeQuantTab === 'backtest') {
+      runQuantBacktestUI();
+    } else if (activeQuantTab === 'scan') {
+      runQuantScanUI();
+    } else {
+      runQuantPkUI();
+    }
+  }
+
+  function openQuantModal(tab = 'backtest') {
+    const modal = $('quant-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    switchQuantTab(tab);
+  }
+
   // ---------- Indicator & Controls Sync ----------
   function loadChartPrefs() {
     try {
@@ -2246,6 +2754,31 @@
     $('archive-modal')?.addEventListener('click', e => {
       if (e.target === $('archive-modal')) closeArchive();
     });
+
+    // Personal Quant Lab modal events
+    const closeQuant = () => $('quant-modal')?.classList.add('hidden');
+    $('btn-quant-lab')?.addEventListener('click', () => openQuantModal(activeQuantTab));
+    $('btn-quant-close')?.addEventListener('click', closeQuant);
+    $('btn-quant-ok')?.addEventListener('click', closeQuant);
+    $('quant-modal')?.addEventListener('click', e => {
+      if (e.target === $('quant-modal')) closeQuant();
+    });
+    document.querySelectorAll('.quant-tab').forEach(btn => {
+      btn.addEventListener('click', () => switchQuantTab(btn.dataset.qtab));
+    });
+    $('btn-quant-run')?.addEventListener('click', () => switchQuantTab(activeQuantTab));
+    $('btn-qscan-go')?.addEventListener('click', runQuantScanUI);
+    $('qscan-query')?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runQuantScanUI();
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (lastQuantCurves && $('quant-modal') && !$('quant-modal').classList.contains('hidden') && activeQuantTab === 'backtest') {
+        drawQuantCurves($('quant-bt-canvas'), lastQuantCurves);
+      }
+    });
     $('btn-settings-reset').addEventListener('click', () => {
       chartPrefs = normalizeChartPrefs(null);
       if (state.nakedMaOverride) state.nakedMaOverride = null;
@@ -2490,10 +3023,12 @@
     window.addEventListener('keydown', e => {
       const settingsOpen = !$('settings-modal').classList.contains('hidden');
       const archiveOpen = $('archive-modal') && !$('archive-modal').classList.contains('hidden');
-      if (settingsOpen || archiveOpen) {
+      const quantOpen = $('quant-modal') && !$('quant-modal').classList.contains('hidden');
+      if (settingsOpen || archiveOpen || quantOpen) {
         if (e.key === 'Escape') {
           $('settings-modal').classList.add('hidden');
           $('archive-modal')?.classList.add('hidden');
+          $('quant-modal')?.classList.add('hidden');
         }
         return;
       }
