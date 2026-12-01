@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "sync": "node scripts/sync-ashare.js"
+    "sync": "node scripts/sync-ashare.js",
+    "build:apk": "node scripts/build-apk.js"
   },
   "engines": {
     "node": ">=18.0.0"

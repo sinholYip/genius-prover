@@ -1,6 +1,6 @@
 # 天才证明器 · 同花顺风格 K 线盲测交易训练终端
 
-一款零第三方依赖（纯 Node.js + 原生 HTML5 Canvas）的 **A股 / 港股真实历史行情 K 线盲测交易训练终端**，采用**同花顺远航版暗黑配色**（支持一键切换浅色版），聚焦纯技术面量价训练、全周期实时同步下单与跨周期专业画线分析。
+一款零第三方依赖（纯 Node.js + 原生 HTML5 Canvas，并配套 **100% 纯原生 Android App**）的 **A股 / 港股真实历史行情 K 线盲测交易训练终端**，采用**同花顺远航版暗黑配色**（支持一键切换浅色版），聚焦纯技术面量价训练、全周期实时同步下单与跨周期专业画线分析。
 
 ---
 
@@ -86,6 +86,40 @@ npm start
 
 ---
 
+## Android 原生手机版（APK）
+
+除桌面网页端外，项目提供 **100% 纯原生 Android 客户端**（原生 `Activity` + 硬件加速 `Canvas`，**无任何 WebView / 网页套壳**），视觉沿用网页版同花顺远航版暗黑/浅色双主题，交互布局参考同花顺移动端操盘界面。
+
+### 直接下载安装
+- **安装包路径**：[`dist/tiancai-prover-mobile.apk`](dist/tiancai-prover-mobile.apk)（点击后选择 **Download raw file** 下载安装）
+- **系统要求**：Android 7.0（API 24）及以上，已适配 Android 15 全面屏/挖孔安全区与现代无黑边自适应图标（Adaptive Icon + 全密度 PNG）
+
+### 手机版特性
+- **功能与网页端完整同步**：
+  - 全 7 周期（`日K / 周K / 月K / 60分 / 30分 / 15分 / 5分`）实时同步，严格按 `+1 交易日` 步进推进。
+  - **自定义均线日数（1~500 日，最多 10 条）**：支持自由增删改、换色与三套预设，全周期同步渲染。
+  - **三种下单数量模式**：买入/卖出支持 **按比例 / 按手数 / 按金额**，实时提示可买/可卖上限并模拟 A 股 T+1、涨跌停、真实费率与两融杠杆风控。
+  - **同花顺摊薄持仓成本**：实时计算摊薄成本，支持回本后的**负成本**显示与视口外 `↑ / ↓` 箭头标记。
+  - **触控图表与跨周期画线**：支持单指平移、双指缩放、长按十字光标、点击副图切换指标、原生横屏全屏操盘，以及 `水平 / 趋势 / 射线 / 度量` 跨周期画线与自动吸附。
+  - **本地逐笔交割单归档与导出**：每局结算自动写入手机本地，支持弹窗展开复盘并一键导出 **UTF-8 BOM CSV / JSON** 至手机「下载（Download）」目录。
+- **联网自动静默更新 + 离线秒开**：
+  - 安装包内置 **187 只** A 股/港股真实历史 K 线，完全离线亦可随时盲测训练。
+  - **默认联网优先自动更新（无需手动按钮）**：手机联网时，开局默认优先拉取当日最新行情并持久化落盘至手机本地缓存；App 启动时也会在后台低优先级静默增量刷新离线 K 线库；断网或弱网时毫秒级自动回退本地缓存与内置库。
+
+### 从源码自行打包 APK
+
+> 环境要求：**Node.js >= 18**、本地 **Android SDK**（含 `build-tools` 与 `platforms`）及 **JDK 17+**（无需 Gradle 联网下载依赖）
+
+```bash
+# 1.（可选）先同步最新本地 K 线缓存（会自动打入 APK 离线资产）
+npm run sync
+
+# 2. 编译、对齐、签名并输出到 dist/tiancai-prover-mobile.apk
+npm run build:apk
+```
+
+---
+
 ## 快捷键一览
 
 | 快捷键 | 功能 |
@@ -105,18 +139,36 @@ npm start
 
 ```text
 ├── server.js               # 原生 HTTP 服务、API 路由与统一多周期推进引擎
-├── package.json            # 启动与行情库同步脚本
+├── package.json            # 启动、行情库同步与 APK 打包脚本
 ├── scripts/
-│   └── sync-ashare.js      # 批量拉取最新 A股真实历史 K线（含换手率）到本地缓存
+│   ├── sync-ashare.js      # 批量拉取最新 A股真实历史 K线（含换手率）到本地缓存
+│   └── build-apk.js        # 纯原生 Android APK 编译、资源打包与签名脚本
 ├── src/
 │   ├── stockPool.js        # 精选 + 动态扩展 A股/港股股票池与涨跌停板识别
-│   └── marketData.js       # 东财/腾讯行情拉取、模式筛选、5分钟主时间轴聚合引擎
+│   ├── marketData.js       # 东财/腾讯行情拉取、模式筛选、5分钟主时间轴聚合引擎
+│   └── storage.js          # 本地配置/进度持久化与逐笔交割单归档导出
 ├── public/
 │   ├── index.html          # 同花顺操盘终端主页面
 │   ├── styles.css          # 同花顺远航版暗黑 & 浅色双主题样式
 │   ├── indicators.js       # MA / BOLL / 缺口 / VOL / MACD / KDJ / RSI / OBV / VR 计算
 │   ├── chart.js            # High-DPI 双画布渲染、跨周期画线、自动吸附与悬浮数据框
 │   └── app.js              # 交易撮合、T+1/手续费引擎、复盘分析与本地成绩持久化
+├── android/                # 100% 纯原生 Android Java 客户端源码与自适应图标资源
+│   ├── AndroidManifest.xml
+│   ├── res/                # Adaptive Icon 与全密度无黑边图标、主题样式
+│   └── src/com/tiancai/klinetrainer/
+│       ├── MainActivity.java       # 同花顺移动端主界面、交易与两融引擎、横竖屏适配
+│       ├── KlineChartView.java     # 硬件加速原生 Canvas K线/双副图/跨周期画线渲染
+│       ├── MarketEngine.java       # 联网优先自动更新、后台静默增量缓存与多周期合成
+│       ├── LocalStore.java         # 本地进度/设置持久化、逐笔交割单归档与 CSV/JSON 导出
+│       ├── UiDialogs.java          # 下单/持仓/复盘/自定义均线设置/交割单弹窗
+│       ├── Indicators.java         # 自定义 MA / BOLL / 缺口 / 涨跌停变色与 6 大副图指标
+│       ├── MiniChartViews.java     # 结算复盘小图与收益净值曲线原生视图
+│       ├── StockPool.java          # A股/港股股票池与涨跌停板识别
+│       ├── Models.java             # K线、账户、交割单与关卡数据模型
+│       └── Theme.java              # 同花顺远航版暗黑/浅色双主题与均线预设
+├── dist/
+│   └── tiancai-prover-mobile.apk   # 已签名的 Android 原生客户端安装包
 └── docs/
     └── images/             # README 预览截图
 ```

@@ -1,6 +1,9 @@
 .cache/
 data/
 node_modules/
+android/build/
+android/local-release.jks
+*.lnk
 *.log
 .DS_Store
 Thumbs.db
