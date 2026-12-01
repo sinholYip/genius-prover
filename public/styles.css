@@ -39,6 +39,8 @@
   --cb-down: #e68a2e;
 
   --shadow-card: none;
+  --scrollbar-thumb: #2a2c30;
+  --scrollbar-thumb-hover: #3a3d42;
 }
 
 [data-theme="light"] {
@@ -77,12 +79,35 @@
   --cb-down: #d97706;
 
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --scrollbar-thumb: #c8cbd2;
+  --scrollbar-thumb-hover: #adb1ba;
 }
 
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 3px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
 }
 
 button {
@@ -850,14 +875,6 @@ html, body {
   padding-right: 1px;
 }
 
-.side-panel::-webkit-scrollbar {
-  width: 5px;
-}
-.side-panel::-webkit-scrollbar-thumb {
-  background: #333539;
-  border-radius: 2px;
-}
-
 .ths-card {
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -1229,14 +1246,6 @@ html, body {
   overflow-y: auto;
   padding: 4px 8px;
   background: var(--bg-canvas);
-}
-
-.trade-log-body::-webkit-scrollbar {
-  width: 4px;
-}
-.trade-log-body::-webkit-scrollbar-thumb {
-  background: #333539;
-  border-radius: 2px;
 }
 
 .trade-log-empty {
@@ -2031,27 +2040,6 @@ html, body {
 .archive-body {
   max-height: 62vh;
   gap: 8px;
-  scrollbar-width: thin;
-  scrollbar-color: #2a2c30 transparent;
-}
-
-.archive-body::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.archive-body::-webkit-scrollbar-track,
-.archive-body::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-.archive-body::-webkit-scrollbar-thumb {
-  background: #2a2c30;
-  border-radius: 3px;
-}
-
-.archive-body::-webkit-scrollbar-thumb:hover {
-  background: #3a3d42;
 }
 
 .archive-empty {
